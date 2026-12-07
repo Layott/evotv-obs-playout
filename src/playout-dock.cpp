@@ -158,8 +158,7 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	});
 	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this]() { editSelected(); });
 	connect(m_table, &DropTable::filesDropped, this, [this](const QStringList &files) {
-		QStringList f = files;
-		addFiles(f, 0);
+		addFiles(files);
 	});
 	connect(m_rd, &Rundown::changed, this, &PlayoutDock::rebuild);
 
@@ -225,10 +224,14 @@ void PlayoutDock::rebuild()
 			return w;
 		};
 		cell(ColStart, m_rd->timeOf(it.startMs).toString("HH:mm:ss"))->setData(Qt::UserRole, it.id);
-		cell(ColEnd, it.durationMs > 0 ? m_rd->timeOf(it.endMs()).toString("HH:mm:ss") : "?");
-		cell(ColLength, formatLength(it.durationMs));
+		cell(ColEnd, it.durationMs > 0 ? m_rd->timeOf(it.airEndMs()).toString("HH:mm:ss") : "?");
+		cell(ColLength, formatLength(it.durationMs > 0 ? it.airEndMs() - it.startMs : 0));
 		cell(ColTitle, it.title);
-		cell(ColSource, it.kind == Item::File ? QFileInfo(it.path).fileName() : "Live: " + it.scene);
+		QString src = it.kind == Item::File ? QFileInfo(it.path).fileName() : "Live: " + it.scene;
+		if (it.kind == Item::File && (it.inPointMs > 0 || it.outPointMs > 0))
+			src += "  [" + (it.inPointMs > 0 ? formatLength(it.inPointMs) : QString("0:00:00")) + " to " +
+			       (it.outPointMs > 0 ? formatLength(it.outPointMs) : QString("end")) + "]";
+		cell(ColSource, src);
 		cell(ColState, QString());
 	}
 	m_table->clearSelection();
@@ -265,7 +268,7 @@ void PlayoutDock::refreshStates()
 		if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
 			states << "On air";
 			color = QColor(60, 170, 90);
-		} else if (it->durationMs > 0 && it->endMs() <= now) {
+		} else if (it->durationMs > 0 && it->airEndMs() <= now) {
 			states << "Aired";
 		} else if (nextItem && nextItem->id == id) {
 			states << "Next";
@@ -300,10 +303,10 @@ void PlayoutDock::refreshStates()
 		if (mode == PlayoutEngine::Mode::Filler) {
 			air = "ON AIR: Filler (" + m_settings->fillerTitle + ")";
 		} else if (const auto it = m_rd->find(m_engine->currentItemId())) {
-			const qint64 left = std::max<qint64>(0, it->endMs() - now);
+			const qint64 left = std::max<qint64>(0, it->airEndMs() - now);
 			air = QString("ON AIR: %1   %2 to %3   %4 left")
 				      .arg(it->title, m_rd->timeOf(it->startMs).toString("HH:mm:ss"),
-					   m_rd->timeOf(it->endMs()).toString("HH:mm:ss"), formatLength(left));
+					   m_rd->timeOf(it->airEndMs()).toString("HH:mm:ss"), formatLength(left));
 		} else {
 			air = "ON AIR: nothing";
 		}
@@ -346,6 +349,13 @@ void PlayoutDock::addLive()
 
 void PlayoutDock::addFilesDialog()
 {
+	addFiles({});
+}
+
+// Open the Add files dialog (with `initial` already listed). It probes the lengths and shows when each
+// file will air; on OK the files are added back to back from the chosen start.
+void PlayoutDock::addFiles(const QStringList &initial)
+{
 	std::optional<qint64> sel, last;
 	if (const auto cur = m_rd->find(selectedId()))
 		if (cur->durationMs > 0)
@@ -357,60 +367,27 @@ void PlayoutDock::addFilesDialog()
 			e = std::max(e, i.endMs());
 		last = e;
 	}
-	AddFilesDialog dlg(m_rd, m_day, sel, last, {}, this);
-	if (dlg.exec() == QDialog::Accepted)
-		addFiles(dlg.files(), dlg.startMs());
-}
-
-// Probe every file's length, then add them back to back from startMs (0 means ask).
-void PlayoutDock::addFiles(const QStringList &files, qint64 startMs)
-{
-	if (files.isEmpty())
+	AddFilesDialog dlg(m_rd, m_day, sel, last, initial, this);
+	if (dlg.exec() != QDialog::Accepted)
 		return;
-	if (startMs == 0) {
-		std::optional<qint64> sel, last;
-		if (const auto cur = m_rd->find(selectedId()))
-			if (cur->durationMs > 0)
-				sel = cur->endMs();
-		const QList<Item> day = m_rd->itemsOnDay(m_day);
-		if (!day.isEmpty()) {
-			qint64 e = 0;
-			for (const Item &i : day)
-				e = std::max(e, i.endMs());
-			last = e;
-		}
-		AddFilesDialog dlg(m_rd, m_day, sel, last, files, this);
-		if (dlg.exec() != QDialog::Accepted)
-			return;
-		addFiles(dlg.files(), dlg.startMs());
+	const QList<FileEntry> entries = dlg.entries();
+	if (entries.isEmpty())
 		return;
-	}
-	auto durations = std::make_shared<QVector<qint64>>(files.size(), -1);
-	auto pending = std::make_shared<int>(files.size());
-	QEventLoop loop;
-	QApplication::setOverrideCursor(Qt::WaitCursor);
-	for (int i = 0; i < files.size(); ++i) {
-		QPointer<QEventLoop> lp(&loop);
-		MediaProbe::probe(files[i], this, [=](qint64 ms) {
-			(*durations)[i] = ms;
-			if (--*pending == 0 && lp)
-				lp->quit();
-		});
-	}
-	// A file the system cannot open must not freeze the dock: give up after 20 s and say "Set length".
-	QTimer::singleShot(20000, &loop, &QEventLoop::quit);
-	if (*pending > 0)
-		loop.exec();
-	QApplication::restoreOverrideCursor();
+	const qint64 startMs = dlg.startMs();
 	qint64 cursor = startMs;
 	int unreadable = 0;
-	for (int i = 0; i < files.size(); ++i) {
+	for (const FileEntry &fe : entries) {
 		Item it;
 		it.kind = Item::File;
-		it.path = files[i];
-		it.title = QFileInfo(files[i]).completeBaseName().replace('_', ' ');
+		it.path = fe.path;
+		it.title = QFileInfo(fe.path).completeBaseName().replace('_', ' ');
 		it.startMs = cursor;
-		it.durationMs = std::max<qint64>(0, (*durations)[i]);
+		it.fileLengthMs = std::max<qint64>(0, fe.fileLengthMs);
+		it.inPointMs = fe.inMs;
+		it.outPointMs = (it.fileLengthMs > 0 && fe.outMs >= it.fileLengthMs) ? 0 : fe.outMs;
+		if (it.outPointMs > 0 && it.outPointMs <= it.inPointMs)
+			it.outPointMs = 0;
+		it.durationMs = it.playLenMs();
 		if (it.durationMs <= 0)
 			++unreadable;
 		m_rd->add(it);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Gate checks for the EVO TV Playout plugin. Usage: node tools/check.mjs <name> [more names]
-// Names: branch built unit dashes obslog takes black live resume nowairing secret ui-rules
+// Names: branch built unit dashes obslog takes black live resume inout nowairing secret ui-rules
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -135,6 +135,16 @@ const checks = {
 			if (!m || Math.abs(Number(m[1])) >= 1000) return fail("resume off by 1 s or more: " + x);
 		}
 		console.log("OK resume");
+	},
+	inout() {
+		const l = readLog();
+		if (!l) return fail("no OBS log");
+		const takes = l.text.split("\n").filter((x) => /\[evotv-playout\] take item=.*kind=file/.test(x) && / in=[1-9]\d*/.test(x));
+		if (takes.length < 2) return fail("only " + takes.length + " takes with an in point in the log");
+		const held = [...l.text.matchAll(/preroll at in point time=(\d+) in=(\d+)/g)];
+		if (held.length < 2) return fail("only " + held.length + " prerolls reached the in point");
+		for (const m of held) if (Math.abs(Number(m[1]) - Number(m[2])) > 150) return fail("preroll off the in point: " + m[0]);
+		console.log(`OK inout ${takes.length} takes with an in point, ${held.length} held at it (within 150 ms)`);
 	},
 	nowairing() {
 		const f = join(TEST, "nowairing.jsonl");

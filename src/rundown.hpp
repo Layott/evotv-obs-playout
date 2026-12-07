@@ -8,6 +8,7 @@
 #include <QString>
 #include <QTime>
 #include <QTimeZone>
+#include <algorithm>
 #include <optional>
 
 struct Item {
@@ -22,11 +23,34 @@ struct Item {
 	QString title;
 	QString subtitle;
 
-	qint64 endMs() const { return startMs + durationMs; }
+	// File items: play from inPointMs to outPointMs (0 = to the end of the file). fileLengthMs is the
+	// full length of the file as probed (0 = unknown). durationMs is the slot and defaults to the
+	// part between in and out; the operator may make it shorter.
+	qint64 inPointMs = 0;
+	qint64 outPointMs = 0;
+	qint64 fileLengthMs = 0;
+
+	qint64 endMs() const { return startMs + durationMs; } // end of the slot
+	// Length of the part of the file that plays (out minus in), 0 when not known.
+	qint64 playLenMs() const
+	{
+		if (kind != File)
+			return 0;
+		const qint64 out = outPointMs > 0 ? outPointMs : fileLengthMs;
+		return out > inPointMs ? out - inPointMs : 0;
+	}
+	// When the item stops airing: the slot end or the out point, whichever comes first.
+	qint64 airEndMs() const
+	{
+		const qint64 p = playLenMs();
+		return startMs + ((p > 0 && p < durationMs) ? p : durationMs);
+	}
+	// Where in the file the picture should be at wall clock time ms (in point plus time into the slot).
+	qint64 filePositionAt(qint64 ms) const { return inPointMs + std::max<qint64>(0, ms - startMs); }
 	// Identity of "what is on air": changes when the operator edits the item.
 	QString key() const
 	{
-		return id + "|" + QString::number(startMs) + "|" + (kind == File ? path : scene);
+		return id + "|" + QString::number(startMs) + "|" + (kind == File ? path + "|" + QString::number(inPointMs) : scene);
 	}
 };
 

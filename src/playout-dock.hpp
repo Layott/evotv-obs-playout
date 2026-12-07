@@ -49,7 +49,7 @@ private slots:
 private:
 	QString selectedId() const;
 	QStringList selectedIds() const;
-	void addFiles(const QStringList &files, qint64 startMs);
+	void addFiles(const QStringList &initial);
 	void setDay(const QDate &d);
 	bool fileExists(const QString &path);
 

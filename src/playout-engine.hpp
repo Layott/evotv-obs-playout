@@ -95,7 +95,14 @@ private:
 	struct Preroll {
 		Layer layer = LayerNone;
 		bool paused = false;
+		int phase = 0;     // 0 waiting for the first frame, 1 moving to the in point
+		qint64 inMs = 0;   // in point to hold at (0 = the start of the file)
+		qint64 t0 = 0;
+		qint64 lastSeek = 0;
+		bool missed = false;
 	} m_preroll;
+	bool m_tookPreroll = false;    // the layer just taken was already held at its in point
+	bool m_prerollMissed = false;
 	QTimer m_prerollTimer;
 
 	// A file that must be moved to the right point once it is playing.

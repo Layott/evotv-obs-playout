@@ -22,13 +22,16 @@ mkdirSync(test, { recursive: true });
 
 const clip = (n) => join(test, "clips", n + ".mp4").replaceAll("\\", "/");
 const cfg = join(obs, "config", "obs-studio", "plugin_config", "evotv-playout");
-const item = (startMs, durS, title, kind, src) => ({
+const item = (startMs, durS, title, kind, src, inS = 0, outS = 0, fileS = 0) => ({
 	id: crypto.randomUUID(),
 	start: new Date(startMs).toISOString(),
 	durationMs: durS * 1000,
 	kind,
 	path: kind === "file" ? src : "",
 	scene: kind === "live" ? src : "",
+	inPointMs: inS * 1000,
+	outPointMs: outS * 1000,
+	fileLengthMs: fileS * 1000,
 	title,
 	subtitle: "",
 });
@@ -45,7 +48,8 @@ const now = Date.now();
 if (phase === "resume") {
 	// The item started 3 s ago and lasts 40 s, so OBS boots into the middle of the file.
 	t0 = now - 3000;
-	items = [item(t0, 40, "Clip E purple", "file", clip("clip-e-purple"))];
+	// In point 60 s: a restart 3 s into the slot must land at 63 s in the file.
+	items = [item(t0, 40, "Clip G timecode", "file", clip("clip-g-timecode"), 60, 100, 300)];
 	endMs = now + 55000;
 } else {
 	t0 = now + 100000;
@@ -57,8 +61,12 @@ if (phase === "resume") {
 		item(at(110), 15, "Live block", "live", "Test Live"),
 		item(at(125), 20, "Clip E purple", "file", clip("clip-e-purple")), // clip is 40 s: cut at slot end
 		item(at(135), 20, "Clip F orange", "file", clip("clip-f-orange")), // overlaps E, later start wins
+		// In and out points: 20 s taken from 100 s to 120 s of a 300 s file (burnt-in timecode shows it).
+		item(at(155), 20, "Clip G in 100 out 120", "file", clip("clip-g-timecode"), 100, 120, 300),
+		// Out point earlier than the slot: 15 s slot, picture 200 s to 208 s, then filler for 7 s.
+		item(at(175), 15, "Clip G in 200 out 208, slot 15", "file", clip("clip-g-timecode"), 200, 208, 300),
 	];
-	endMs = at(170);
+	endMs = at(200);
 }
 mkdirSync(cfg, { recursive: true });
 writeFileSync(join(cfg, "rundown.json"), JSON.stringify({ format: "evotv-playout-rundown", version: 1, items }, null, 2));

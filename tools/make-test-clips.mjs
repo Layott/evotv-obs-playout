@@ -15,6 +15,7 @@ const clips = [
 	{ name: "clip-c-blue", color: "0x2980b9", hz: 660, secs: 30 },
 	{ name: "clip-e-purple", color: "0x8e44ad", hz: 770, secs: 40 },
 	{ name: "clip-f-orange", color: "0xe67e22", hz: 880, secs: 25 },
+	{ name: "clip-g-timecode", color: "0x16a085", hz: 330, secs: 300 },
 	{ name: "filler-grey", color: "0x555555", hz: 220, secs: 10 },
 ];
 for (const c of clips) {

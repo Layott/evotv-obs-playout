@@ -214,6 +214,7 @@ bool PlayoutEngine::bringOnAir(Layer in, int handoverMs)
 {
 	const Layer out = m_onLayer;
 	const bool prerolled = takePreroll(in);
+	m_tookPreroll = prerolled && !m_prerollMissed;
 	bool ok = withLayer(in, [&](obs_scene_t *scene, obs_sceneitem_t *item, obs_source_t *src) {
 		int maxPos = 0;
 		for (int i = 0; i < 3; ++i)
@@ -328,10 +329,10 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 	const qint64 sc = sched >= 0 ? sched : now;
 	QByteArray h;
 	blog(LOG_INFO,
-	     "[evotv-playout] take item=%s kind=file reason=%s scheduled=%lld actual=%lld late=%lldms offset=%lld title=\"%s\"",
+	     "[evotv-playout] take item=%s kind=file reason=%s scheduled=%lld actual=%lld late=%lldms offset=%lld in=%lld out=%lld title=\"%s\"",
 	     item.id.toUtf8().constData(), reason.toUtf8().constData(), ll(sc), ll(now), ll(now - sc), ll(offset),
-	     u8(item.title, h));
-	if (offset > 1000) {
+	     ll(item.inPointMs), ll(item.outPointMs), u8(item.title, h));
+	if (offset > 1000 || (item.inPointMs > 0 && !m_tookPreroll)) {
 		m_seek.active = true;
 		m_seek.layer = in;
 		m_seek.itemId = item.id;
@@ -442,7 +443,7 @@ void PlayoutEngine::tick()
 			// A finished file reports its time as 0, so judge by the schedule instead: if we are
 			// well short of the file's length, it was stopped early, not finished.
 			const auto cur = m_rd->find(m_itemId);
-			const qint64 expected = cur ? now - cur->startMs : 0;
+			const qint64 expected = cur ? cur->filePositionAt(now) : 0;
 			if (md > 0 && expected < md - 2500) {
 				// Stopped early (the scene was switched away and back, or the player was
 				// restarted by hand): take the item again at the right point.
@@ -483,7 +484,7 @@ void PlayoutEngine::ensurePlaying(qint64 now)
 	// A file that really finished is handled by the media-ended path, not here.
 	if (m_mode == Mode::File) {
 		const auto it = m_rd->find(m_itemId);
-		if (!it || now >= it->endMs())
+		if (!it || now >= it->airEndMs())
 			return;
 	}
 	++m_kicks;
@@ -540,6 +541,7 @@ bool PlayoutEngine::takePreroll(Layer in)
 	if (m_preroll.layer != in)
 		return false;
 	const bool paused = m_preroll.paused;
+	m_prerollMissed = m_preroll.missed || (m_preroll.inMs > 0 && !m_preroll.paused);
 	m_preroll = Preroll();
 	m_prerollTimer.stop();
 	withLayer(in, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
@@ -556,32 +558,72 @@ bool PlayoutEngine::takePreroll(Layer in)
 	return true;
 }
 
+// Preroll state machine (30 ms timer). The layer is started muted, then held on its first frame;
+// for an item with an in point it is then moved to the in point while paused, so the take shows the
+// in point from its very first frame.
 void PlayoutEngine::prerollPoll()
 {
 	if (m_preroll.layer == LayerNone || m_preroll.paused)
 		return;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	withLayer(m_preroll.layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
-		if (obs_source_media_get_state(src) == OBS_MEDIA_STATE_PLAYING && obs_source_media_get_time(src) > 0) {
-			obs_source_media_play_pause(src, true); // hold on the first frame
-			m_preroll.paused = true;
+		const obs_media_state st = obs_source_media_get_state(src);
+		const qint64 t = obs_source_media_get_time(src);
+		if (m_preroll.phase == 0) {
+			if (st == OBS_MEDIA_STATE_PLAYING && t > 0) {
+				if (m_preroll.inMs > 0) {
+					// A seek only takes effect while the file plays (a paused seek is ignored), so
+					// seek now and hold the picture the moment it reaches the in point.
+					obs_source_media_set_time(src, m_preroll.inMs);
+					m_preroll.phase = 1;
+					m_preroll.t0 = now;
+					m_preroll.lastSeek = now;
+				} else {
+					obs_source_media_play_pause(src, true); // hold on the first frame
+					m_preroll.paused = true;
+				}
+			}
+		} else if (m_preroll.phase == 1) {
+			if (st == OBS_MEDIA_STATE_PLAYING && t >= m_preroll.inMs && t < m_preroll.inMs + 3000) {
+				obs_source_media_play_pause(src, true);
+				m_preroll.paused = true;
+				blog(LOG_INFO, "[evotv-playout] preroll at in point time=%lld in=%lld", ll(t), ll(m_preroll.inMs));
+			} else if (t < m_preroll.inMs && now - m_preroll.lastSeek > 400) {
+				// The first seek can be lost while the file is still opening: ask again.
+				obs_source_media_set_time(src, m_preroll.inMs);
+				m_preroll.lastSeek = now;
+			} else if (now - m_preroll.t0 > 3000) {
+				obs_source_media_play_pause(src, true);
+				m_preroll.paused = true;
+				m_preroll.missed = true; // the take seeks again
+				blog(LOG_WARNING, "[evotv-playout] preroll could not reach the in point time=%lld in=%lld",
+				     ll(t), ll(m_preroll.inMs));
+			}
 		}
 	});
 	if (m_preroll.paused)
 		m_prerollTimer.stop();
 }
 
-// While a live scene is on air and the next thing is a file or the filler, start that layer a
-// moment early so the cut back is not black on the first frames.
+// Start the next file (or the filler) a moment early, muted and held on its first frame, so the take
+// has a picture on its very first frame: while a live scene is on air (900 ms ahead), and for a file
+// with an in point (3.5 s ahead, the seek to the in point needs time).
 void PlayoutEngine::prerollTick(qint64 now)
 {
-	if (m_mode != Mode::Live || !m_programIsElsewhere) {
-		cancelPreroll();
+	const bool live = (m_mode == Mode::Live && m_programIsElsewhere);
+	const qint64 nb = m_rd->nextBoundaryAfter(now);
+	const auto up = nb >= 0 ? m_rd->onAirAt(nb) : std::optional<Item>();
+	const bool upIn = up && up->kind == Item::File && up->inPointMs > 0;
+	if (!live) {
+		const bool wanted = upIn && nb - now <= 3500 && QFileInfo::exists(up->path) &&
+				    !(m_mode == Mode::File && m_itemId == up->id);
+		if (!wanted) {
+			cancelPreroll();
+			return;
+		}
+	} else if (nb < 0 || nb - now > (upIn ? 3500 : 900)) {
 		return;
 	}
-	const qint64 nb = m_rd->nextBoundaryAfter(now);
-	if (nb < 0 || nb - now > 900)
-		return;
-	const auto up = m_rd->onAirAt(nb);
 	Layer target = LayerFiller;
 	if (up) {
 		if (up->kind != Item::File || !QFileInfo::exists(up->path)) {
@@ -594,25 +636,30 @@ void PlayoutEngine::prerollTick(qint64 now)
 	} else if (m_settings->fillerPath.isEmpty() || !QFileInfo::exists(m_settings->fillerPath)) {
 		return;
 	}
-	if (m_preroll.layer == target)
+	const qint64 inMs = upIn ? up->inPointMs : 0;
+	if (m_preroll.layer == target && m_preroll.inMs == inMs)
 		return;
 	cancelPreroll();
 	bool ok = withLayer(target, [&](obs_scene_t *scene, obs_sceneitem_t *item, obs_source_t *src) {
-		int maxPos = 0;
-		for (int i = 0; i < 3; ++i)
-			if (obs_sceneitem_t *it = obs_scene_find_source(scene, kLayerNames[i]))
-				maxPos = std::max(maxPos, int(obs_sceneitem_get_order_position(it)));
-		obs_sceneitem_set_order_position(item, maxPos);
 		obs_source_set_muted(src, true);
-		obs_sceneitem_set_visible(item, true);
-		obs_source_inc_active(src);
+		if (live) {
+			// The playout scene is not on program, so the layer may be shown on top.
+			int maxPos = 0;
+			for (int i = 0; i < 3; ++i)
+				if (obs_sceneitem_t *it = obs_scene_find_source(scene, kLayerNames[i]))
+					maxPos = std::max(maxPos, int(obs_sceneitem_get_order_position(it)));
+			obs_sceneitem_set_order_position(item, maxPos);
+			obs_sceneitem_set_visible(item, true);
+		}
+		obs_source_inc_active(src); // keeps it decoding while it is not visible
 		obs_source_media_restart(src);
 	});
 	if (ok) {
+		m_preroll = Preroll();
 		m_preroll.layer = target;
-		m_preroll.paused = false;
+		m_preroll.inMs = inMs;
 		m_prerollTimer.start();
-		blog(LOG_INFO, "[evotv-playout] preroll layer=%d", int(target));
+		blog(LOG_INFO, "[evotv-playout] preroll layer=%d in=%lld", int(target), ll(inMs));
 	}
 }
 
@@ -625,7 +672,7 @@ void PlayoutEngine::seekTo(const QString &id, Layer layer, int attempt, qint64 l
 		return;
 	const qint64 t = QDateTime::currentMSecsSinceEpoch();
 	withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
-		obs_source_media_set_time(src, std::max<qint64>(0, t - it->startMs + leadMs));
+		obs_source_media_set_time(src, std::max<qint64>(0, it->filePositionAt(t) + leadMs));
 	});
 	QTimer::singleShot(2500, this, [this, id, layer, attempt, leadMs]() {
 		auto item = m_rd->find(id);
@@ -636,7 +683,7 @@ void PlayoutEngine::seekTo(const QString &id, Layer layer, int attempt, qint64 l
 		withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
 			actual = obs_source_media_get_time(src);
 		});
-		const qint64 target = t2 - item->startMs;
+		const qint64 target = item->filePositionAt(t2);
 		const qint64 diff = actual - target;
 		if (std::llabs(diff) > 400 && attempt < 2) {
 			blog(LOG_INFO, "[evotv-playout] resume-try item=%s attempt=%d diff=%lld lead=%lld",

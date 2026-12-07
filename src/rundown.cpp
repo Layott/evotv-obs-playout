@@ -76,7 +76,7 @@ std::optional<Item> Rundown::onAirAt(qint64 ms) const
 {
 	std::optional<Item> best;
 	for (const Item &it : m_items) {
-		if (it.durationMs <= 0 || it.startMs > ms || ms >= it.endMs())
+		if (it.durationMs <= 0 || it.startMs > ms || ms >= it.airEndMs())
 			continue;
 		if (!best || it.startMs >= best->startMs)
 			best = it;
@@ -128,8 +128,8 @@ qint64 Rundown::lastBoundaryAtOrBefore(qint64 ms) const
 			continue;
 		if (it.startMs <= ms)
 			best = std::max(best, it.startMs);
-		if (it.endMs() <= ms)
-			best = std::max(best, it.endMs());
+		if (it.airEndMs() <= ms)
+			best = std::max(best, it.airEndMs());
 	}
 	return best;
 }
@@ -145,7 +145,7 @@ qint64 Rundown::nextBoundaryAfter(qint64 ms) const
 		if (it.durationMs <= 0)
 			continue;
 		consider(it.startMs);
-		consider(it.endMs());
+		consider(it.airEndMs());
 	}
 	return best;
 }
@@ -327,13 +327,16 @@ QByteArray Rundown::toJson() const
 		o["kind"] = it.kind == Item::File ? "file" : "live";
 		o["path"] = it.path;
 		o["scene"] = it.scene;
+		o["inPointMs"] = double(it.inPointMs);
+		o["outPointMs"] = double(it.outPointMs);
+		o["fileLengthMs"] = double(it.fileLengthMs);
 		o["title"] = it.title;
 		o["subtitle"] = it.subtitle;
 		arr.append(o);
 	}
 	QJsonObject root;
 	root["format"] = "evotv-playout-rundown";
-	root["version"] = 1;
+	root["version"] = 2; // 2 adds inPointMs, outPointMs, fileLengthMs; 1 files still load
 	root["items"] = arr;
 	return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
@@ -358,6 +361,11 @@ bool Rundown::fromJson(const QByteArray &data, QString *error)
 			*error = "The rundown file has no item list";
 		return false;
 	}
+	if (root["version"].toInt(1) > 2) {
+		if (error)
+			*error = "The rundown file was written by a newer version of the plugin";
+		return false;
+	}
 	QList<Item> items;
 	for (const QJsonValue &v : root["items"].toArray()) {
 		const QJsonObject o = v.toObject();
@@ -373,6 +381,9 @@ bool Rundown::fromJson(const QByteArray &data, QString *error)
 		it.kind = o["kind"].toString() == "live" ? Item::Live : Item::File;
 		it.path = o["path"].toString();
 		it.scene = o["scene"].toString();
+		it.inPointMs = qint64(o["inPointMs"].toDouble());
+		it.outPointMs = qint64(o["outPointMs"].toDouble());
+		it.fileLengthMs = qint64(o["fileLengthMs"].toDouble());
 		it.title = o["title"].toString();
 		it.subtitle = o["subtitle"].toString();
 		if (it.id.isEmpty())

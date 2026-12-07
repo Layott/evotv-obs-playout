@@ -219,6 +219,82 @@ static void testCorrupt()
 	CHECK(r.all().size() == 1);
 }
 
+static void testInOut()
+{
+	Rundown r(QTimeZone::utc());
+	QString err;
+	// A version 1 file (no in/out fields) still loads, with in 0 and out 0.
+	const QByteArray v1 = "{\"format\":\"evotv-playout-rundown\",\"version\":1,\"items\":[{\"id\":\"a\","
+			      "\"start\":\"2026-12-08T10:00:00.000Z\",\"durationMs\":60000,\"kind\":\"file\","
+			      "\"path\":\"x.mp4\",\"scene\":\"\",\"title\":\"old\",\"subtitle\":\"\"}]}";
+	CHECK(r.fromJson(v1, &err));
+	CHECK(r.all().size() == 1);
+	CHECK(r.all()[0].inPointMs == 0 && r.all()[0].outPointMs == 0 && r.all()[0].fileLengthMs == 0);
+	CHECK(r.all()[0].durationMs == 60000);
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\",\"version\":3,\"items\":[]}", &err));
+	CHECK(r.all().size() == 1);
+
+	// Version 2 round trip.
+	Rundown r2(QTimeZone::utc());
+	Item it;
+	it.startMs = r2.toMs(QDate(2026, 12, 8), QTime(10, 0));
+	it.inPointMs = 10000;
+	it.outPointMs = 40000;
+	it.fileLengthMs = 60000;
+	it.durationMs = 30000;
+	it.title = "part";
+	it.path = "y.mp4";
+	r2.add(it);
+	const QByteArray j = r2.toJson();
+	CHECK(j.contains("\"version\": 2"));
+	Rundown r3(QTimeZone::utc());
+	CHECK(r3.fromJson(j, &err));
+	const Item b = r3.all()[0];
+	CHECK(b.inPointMs == 10000 && b.outPointMs == 40000 && b.fileLengthMs == 60000 && b.durationMs == 30000);
+
+	// Lengths: out minus in, or file length minus in when out is 0.
+	CHECK(b.playLenMs() == 30000);
+	Item c = b;
+	c.outPointMs = 0;
+	CHECK(c.playLenMs() == 50000);
+	c.fileLengthMs = 0;
+	CHECK(c.playLenMs() == 0); // unknown
+
+	// Take offset math: position in the file is the in point plus the time into the slot.
+	const qint64 S = b.startMs;
+	CHECK(b.filePositionAt(S) == 10000);
+	CHECK(b.filePositionAt(S + 5000) == 15000);
+	CHECK(b.filePositionAt(S - 1000) == 10000);
+	// Resume after a restart 20 s into the slot lands at in + 20 s.
+	CHECK(b.filePositionAt(S + 20000) == 30000);
+
+	// Out point earlier than the slot end: the slot is 60 s but the picture stops after 30 s.
+	Item d = b;
+	d.durationMs = 60000;
+	CHECK(d.endMs() == S + 60000);
+	CHECK(d.airEndMs() == S + 30000);
+	Rundown r4(QTimeZone::utc());
+	r4.add(d);
+	CHECK(r4.onAirAt(S + 29999).has_value());
+	CHECK(!r4.onAirAt(S + 30000).has_value()); // filler from here to the next boundary
+	CHECK(r4.nextBoundaryAfter(S + 1) == S + 30000);
+	CHECK(r4.lastBoundaryAtOrBefore(S + 31000) == S + 30000);
+	// A slot shorter than the part keeps the slot.
+	Item e = b;
+	e.durationMs = 20000;
+	CHECK(e.airEndMs() == S + 20000);
+
+	// Copy day carries in and out.
+	const QDate day(2026, 12, 8), next(2026, 12, 9);
+	CHECK(r4.copyDay(day, {next}, Rundown::CopyMode::Add) == 1);
+	const Item cp = r4.itemsOnDay(next)[0];
+	CHECK(cp.inPointMs == 10000 && cp.outPointMs == 40000 && cp.fileLengthMs == 60000);
+	// Key changes with the in point so an edit retakes the item.
+	Item f = b;
+	f.inPointMs = 12000;
+	CHECK(f.key() != b.key());
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -227,6 +303,7 @@ int main(int argc, char **argv)
 	testZone(QTimeZone("America/New_York"), "America/New_York");
 	testDst();
 	testCorrupt();
+	testInOut();
 	std::printf("OK unit %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

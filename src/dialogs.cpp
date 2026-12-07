@@ -1,7 +1,10 @@
 #include "dialogs.hpp"
 #include "media-probe.hpp"
 
+#include <QDateTime>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QHeaderView>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -37,6 +40,28 @@ QString formatLength(qint64 ms)
 		return "?";
 	const qint64 s = ms / 1000;
 	return QString("%1:%2:%3").arg(s / 3600).arg((s / 60) % 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0'));
+}
+
+QTime msToTime(qint64 ms)
+{
+	const qint64 s = std::max<qint64>(0, ms) / 1000;
+	return QTime(int((s / 3600) % 24), int((s / 60) % 60), int(s % 60));
+}
+
+qint64 timeToMs(const QTime &t)
+{
+	return qint64(t.hour()) * 3600000 + qint64(t.minute()) * 60000 + qint64(t.second()) * 1000;
+}
+
+QString airsText(const Rundown *rd, qint64 startMs, qint64 endMs, const QDate &day)
+{
+	auto fmt = [&](qint64 ms) {
+		QString t = rd->timeOf(ms).toString("HH:mm:ss");
+		if (rd->dayOf(ms) != day)
+			t = rd->dayOf(ms).toString("ddd d MMM") + " " + t;
+		return t;
+	};
+	return "Airs " + fmt(startMs) + " to " + fmt(endMs);
 }
 
 static QTimeEdit *timeEdit(const QTime &t)
@@ -91,13 +116,30 @@ ItemDialog::ItemDialog(Rundown *rd, const Item &item, bool isNew, QWidget *paren
 	m_scene->setCurrentText(item.scene);
 	form->addRow("Scene", m_scene);
 
+	m_fileLen = new QLabel;
+	m_in = timeEdit(msToTime(item.inPointMs));
+	m_out = timeEdit(msToTime(item.outPointMs));
+	m_in->setToolTip("Where in the file the picture starts. 00:00:00 is the start of the file.");
+	m_out->setToolTip("Where in the file the picture stops. 00:00:00 means to the end of the file.");
+	form->addRow("File length", m_fileLen);
+	form->addRow("In point", m_in);
+	form->addRow("Out point (0 = to the end)", m_out);
+
 	m_day = dateEdit(rd->dayOf(item.startMs));
 	m_start = timeEdit(rd->timeOf(item.startMs));
-	const qint64 s = item.durationMs / 1000;
-	m_length = timeEdit(QTime(int(s / 3600) % 24, int(s / 60) % 60, int(s % 60)));
+	m_length = timeEdit(msToTime(item.durationMs));
 	form->addRow("Day", m_day);
 	form->addRow("Starts at", m_start);
 	form->addRow("Length", m_length);
+	m_airs = new QLabel;
+	QFont af = m_airs->font();
+	af.setBold(true);
+	m_airs->setFont(af);
+	m_warn = new QLabel;
+	m_warn->setStyleSheet("color: #e6a028;");
+	m_warn->setWordWrap(true);
+	form->addRow("", m_airs);
+	form->addRow("", m_warn);
 	m_hint = new QLabel;
 	form->addRow("", m_hint);
 
@@ -121,9 +163,86 @@ ItemDialog::ItemDialog(Rundown *rd, const Item &item, bool isNew, QWidget *paren
 
 	connect(m_browse, &QPushButton::clicked, this, &ItemDialog::browse);
 	connect(m_kind, &QComboBox::currentIndexChanged, this, &ItemDialog::kindChanged);
+	connect(m_in, &QTimeEdit::timeChanged, this, &ItemDialog::inOutChanged);
+	connect(m_out, &QTimeEdit::timeChanged, this, &ItemDialog::inOutChanged);
+	connect(m_day, &QDateEdit::dateChanged, this, &ItemDialog::updateAirs);
+	connect(m_start, &QTimeEdit::timeChanged, this, &ItemDialog::updateAirs);
+	connect(m_length, &QTimeEdit::timeChanged, this, &ItemDialog::updateAirs);
+	m_fileLen->setText(item.fileLengthMs > 0 ? formatLength(item.fileLengthMs) : "not read yet");
 	kindChanged();
+	if (m_item.kind == Item::File && m_item.fileLengthMs <= 0 && !m_item.path.isEmpty() && QFileInfo::exists(m_item.path))
+		probeFile(m_item.path);
 	if (m_item.durationMs <= 0 && m_kind->currentIndex() == 0)
 		m_hint->setText("Length not known yet. Type it in if the file cannot be read.");
+	updateAirs();
+}
+
+// Learn the full length of a file, show it, and (for a freshly chosen file) set the length to it.
+void ItemDialog::probeFile(const QString &path)
+{
+	MediaProbe::probe(path, this, [this, path](qint64 ms) {
+		if (m_path->text().trimmed() != path)
+			return;
+		m_item.fileLengthMs = ms;
+		m_fileLen->setText(ms > 0 ? formatLength(ms) : "could not be read");
+		if (ms > 0 && timeToMs(m_length->time()) == 0)
+			m_length->setTime(msToTime(ms - timeToMs(m_in->time())));
+		inOutChanged();
+	});
+}
+
+// The length of the part of the file that plays follows In and Out (the operator can still make the
+// slot shorter afterwards).
+void ItemDialog::inOutChanged()
+{
+	if (m_setting)
+		return;
+	const qint64 in = timeToMs(m_in->time());
+	qint64 out = timeToMs(m_out->time());
+	const qint64 full = m_item.fileLengthMs;
+	m_setting = true;
+	if (full > 0 && out > full) {
+		out = full;
+		m_out->setTime(msToTime(out));
+	}
+	const qint64 end = out > 0 ? out : full;
+	if (end > 0 && end <= in) {
+		m_hint->setText("The out point must be after the in point.");
+	} else if (end > in) {
+		m_length->setTime(msToTime(end - in));
+		m_hint->setText(QString());
+	}
+	m_setting = false;
+	updateAirs();
+}
+
+void ItemDialog::updateAirs()
+{
+	const bool file = m_kind->currentIndex() == 0;
+	const qint64 start = m_rd->toMs(m_day->date(), m_start->time());
+	const qint64 len = timeToMs(m_length->time());
+	qint64 play = 0;
+	if (file) {
+		const qint64 in = timeToMs(m_in->time());
+		const qint64 out0 = timeToMs(m_out->time());
+		const qint64 out = out0 > 0 ? out0 : m_item.fileLengthMs;
+		play = out > in ? out - in : 0;
+	}
+	const qint64 eff = (play > 0 && play < len) ? play : len;
+	const qint64 end = start + eff;
+	m_airs->setText(len > 0 ? airsText(m_rd, start, end, m_rd->dayOf(start)) + "  (" + m_rd->zone().displayName(QDateTime::fromMSecsSinceEpoch(start), QTimeZone::ShortName) + ")"
+				: "Airs: set a length first");
+	QString warn;
+	for (const Item &o : m_rd->all()) {
+		if (o.id == m_item.id || o.durationMs <= 0)
+			continue;
+		if (o.startMs < end && o.airEndMs() > start) {
+			warn = "Overlaps \"" + o.title + "\" (" + m_rd->timeOf(o.startMs).toString("HH:mm:ss") + " to " +
+			       m_rd->timeOf(o.airEndMs()).toString("HH:mm:ss") + "). The later start wins at its start time.";
+			break;
+		}
+	}
+	m_warn->setText(warn);
 }
 
 void ItemDialog::kindChanged()
@@ -135,6 +254,12 @@ void ItemDialog::kindChanged()
 	if (auto *lbl = qobject_cast<QLabel *>(m_form->labelForField(m_scene)))
 		lbl->setVisible(!file);
 	m_scene->setVisible(!file);
+	for (QWidget *w : {static_cast<QWidget *>(m_fileLen), static_cast<QWidget *>(m_in), static_cast<QWidget *>(m_out)}) {
+		w->setVisible(file);
+		if (auto *lbl = qobject_cast<QLabel *>(m_form->labelForField(w)))
+			lbl->setVisible(file);
+	}
+	updateAirs();
 }
 
 void ItemDialog::browse()
@@ -147,14 +272,25 @@ void ItemDialog::browse()
 	if (m_title->text().isEmpty())
 		m_title->setText(QFileInfo(f).completeBaseName().replace('_', ' '));
 	m_hint->setText("Reading the length...");
-	MediaProbe::probe(f, this, [this](qint64 ms) {
+	m_setting = true;
+	m_in->setTime(QTime(0, 0));
+	m_out->setTime(QTime(0, 0));
+	m_length->setTime(QTime(0, 0));
+	m_setting = false;
+	m_item.fileLengthMs = 0;
+	m_fileLen->setText("reading...");
+	MediaProbe::probe(f, this, [this, f](qint64 ms) {
+		if (m_path->text().trimmed() != f)
+			return;
+		m_item.fileLengthMs = ms;
+		m_fileLen->setText(ms > 0 ? formatLength(ms) : "could not be read");
 		if (ms > 0) {
-			const qint64 s = ms / 1000;
-			m_length->setTime(QTime(int(s / 3600) % 24, int(s / 60) % 60, int(s % 60)));
+			m_length->setTime(msToTime(ms));
 			m_hint->setText("Length read from the file.");
 		} else {
 			m_hint->setText("The length could not be read. Type it in.");
 		}
+		updateAirs();
 	});
 }
 
@@ -167,8 +303,10 @@ Item ItemDialog::result() const
 	it.path = it.kind == Item::File ? m_path->text().trimmed() : QString();
 	it.scene = it.kind == Item::Live ? m_scene->currentText() : QString();
 	it.startMs = m_rd->toMs(m_day->date(), m_start->time());
-	const QTime l = m_length->time();
-	it.durationMs = qint64(l.hour()) * 3600000 + qint64(l.minute()) * 60000 + qint64(l.second()) * 1000;
+	it.durationMs = timeToMs(m_length->time());
+	it.inPointMs = it.kind == Item::File ? timeToMs(m_in->time()) : 0;
+	it.outPointMs = it.kind == Item::File ? timeToMs(m_out->time()) : 0;
+	it.fileLengthMs = it.kind == Item::File ? m_item.fileLengthMs : 0;
 	if (it.title.isEmpty())
 		it.title = it.kind == Item::File ? QFileInfo(it.path).completeBaseName() : it.scene;
 	return it;
@@ -181,9 +319,17 @@ AddFilesDialog::AddFilesDialog(Rundown *rd, const QDate &day, std::optional<qint
 	: QDialog(parent), m_rd(rd), m_day(day), m_selEnd(afterSelectedEnd), m_lastEnd(afterLastEnd)
 {
 	setWindowTitle("Add files");
-	setMinimumWidth(480);
-	m_list = new QListWidget;
-	m_list->addItems(initial);
+	setMinimumWidth(760);
+	setMinimumHeight(460);
+	m_table = new QTableWidget(0, 6);
+	m_table->setHorizontalHeaderLabels({"File", "File length", "In", "Out (0 = end)", "Plays", "Air time"});
+	m_table->setShowGrid(false);
+	m_table->setAlternatingRowColors(true);
+	m_table->setSelectionMode(QAbstractItemView::NoSelection);
+	m_table->verticalHeader()->hide();
+	m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+	for (int c = 1; c < 6; ++c)
+		m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
 	auto *pickBtn = new QPushButton("Choose files...");
 	connect(pickBtn, &QPushButton::clicked, this, &AddFilesDialog::pick);
 
@@ -197,7 +343,9 @@ AddFilesDialog::AddFilesDialog(Rundown *rd, const QDate &day, std::optional<qint
 	m_time->setEnabled(m_mode->currentData().toInt() == 2);
 	connect(m_mode, &QComboBox::currentIndexChanged, this, [this]() {
 		m_time->setEnabled(m_mode->currentData().toInt() == 2);
+		recompute();
 	});
+	connect(m_time, &QTimeEdit::timeChanged, this, &AddFilesDialog::recompute);
 
 	auto *form = new QFormLayout;
 	form->addRow("Start", m_mode);
@@ -206,25 +354,61 @@ AddFilesDialog::AddFilesDialog(Rundown *rd, const QDate &day, std::optional<qint
 	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	auto *lay = new QVBoxLayout(this);
-	lay->addWidget(new QLabel("Files are added one after another, each starting when the previous one ends."));
-	lay->addWidget(m_list, 1);
+	lay->addWidget(new QLabel("Files are added one after another, each starting when the previous one ends. "
+				  "Set In and Out to play only part of a file. Times are in " +
+				  rd->zone().displayName(QDateTime::currentDateTime(), QTimeZone::LongName) + "."));
+	lay->addWidget(m_table, 1);
 	lay->addWidget(pickBtn);
 	lay->addLayout(form);
 	lay->addWidget(bb);
+	addPaths(initial);
 }
 
 void AddFilesDialog::pick()
 {
-	const QStringList f = QFileDialog::getOpenFileNames(this, "Choose video files", QString(), kMediaFilter);
-	m_list->addItems(f);
+	addPaths(QFileDialog::getOpenFileNames(this, "Choose video files", QString(), kMediaFilter));
 }
 
-QStringList AddFilesDialog::files() const
+void AddFilesDialog::addPaths(const QStringList &paths)
 {
-	QStringList out;
-	for (int i = 0; i < m_list->count(); ++i)
-		out << m_list->item(i)->text();
-	return out;
+	for (const QString &path : paths) {
+		FileEntry e;
+		e.path = path;
+		m_entries.append(e);
+		const int row = m_entries.size() - 1;
+		m_building = true;
+		m_table->setRowCount(m_entries.size());
+		m_table->setItem(row, 0, new QTableWidgetItem(QFileInfo(path).fileName()));
+		m_table->item(row, 0)->setToolTip(QDir::toNativeSeparators(path));
+		for (int c : {1, 4, 5})
+			m_table->setItem(row, c, new QTableWidgetItem);
+		auto *in = timeEdit(QTime(0, 0));
+		auto *out = timeEdit(QTime(0, 0));
+		in->setToolTip("Where in the file the picture starts");
+		out->setToolTip("Where in the file the picture stops. 00:00:00 means to the end");
+		m_table->setCellWidget(row, 2, in);
+		m_table->setCellWidget(row, 3, out);
+		m_building = false;
+		auto changed = [this, in, out]() {
+			if (m_building)
+				return;
+			for (int r = 0; r < m_entries.size(); ++r)
+				if (m_table->cellWidget(r, 2) == in || m_table->cellWidget(r, 3) == out) {
+					m_entries[r].inMs = timeToMs(static_cast<QTimeEdit *>(m_table->cellWidget(r, 2))->time());
+					m_entries[r].outMs = timeToMs(static_cast<QTimeEdit *>(m_table->cellWidget(r, 3))->time());
+				}
+			recompute();
+		};
+		connect(in, &QTimeEdit::timeChanged, this, changed);
+		connect(out, &QTimeEdit::timeChanged, this, changed);
+		MediaProbe::probe(path, this, [this, row, path](qint64 ms) {
+			if (row < m_entries.size() && m_entries[row].path == path) {
+				m_entries[row].fileLengthMs = ms > 0 ? ms : -1; // -1: could not be read
+				recompute();
+			}
+		});
+	}
+	recompute();
 }
 
 qint64 AddFilesDialog::startMs() const
@@ -237,6 +421,40 @@ qint64 AddFilesDialog::startMs() const
 	default:
 		return m_rd->toMs(m_day, m_time->time());
 	}
+}
+
+// Every row again: file length, what plays, and when it airs, chained from the start.
+void AddFilesDialog::recompute()
+{
+	m_building = true;
+	qint64 cursor = startMs();
+	for (int r = 0; r < m_entries.size(); ++r) {
+		const FileEntry &e = m_entries[r];
+		FileEntry e2 = e;
+		if (e2.fileLengthMs < 0)
+			e2.fileLengthMs = 0;
+		m_table->item(r, 1)->setText(e.fileLengthMs > 0 ? formatLength(e.fileLengthMs)
+						 : e.fileLengthMs < 0 ? "unreadable" : "reading...");
+		const qint64 play = e2.playLenMs();
+		QString plays, airs;
+		if (play > 0) {
+			plays = formatLength(play);
+			airs = airsText(m_rd, cursor, cursor + play, m_day);
+			cursor += play;
+		} else if (e.fileLengthMs == 0) {
+			plays = "...";
+		} else {
+			plays = "set length in Edit";
+			airs = airsText(m_rd, cursor, cursor, m_day) + " (no length)";
+		}
+		m_table->item(r, 4)->setText(plays);
+		m_table->item(r, 5)->setText(airs);
+		if (e.fileLengthMs > 0 && e.outMs > e.fileLengthMs)
+			m_table->item(r, 4)->setText("Out is past the end of the file");
+		else if (e.fileLengthMs > 0 && e.inMs >= (e.outMs > 0 ? e.outMs : e.fileLengthMs))
+			m_table->item(r, 4)->setText("In must be before Out");
+	}
+	m_building = false;
 }
 
 // ------------------------------------------------------------------------------------------ copy
