@@ -57,6 +57,11 @@ private:
 	QString playerPath(Layer l);
 	void setPlayerFile(Layer l, const QString &path);
 	void checkSeek(qint64 now);
+	void prerollTick(qint64 now);
+	void cancelPreroll();
+	bool takePreroll(Layer in); // true when `in` was pre-rolled and is now released for air
+	void prerollPoll();
+	void seekTo(const QString &id, Layer layer, int attempt, qint64 leadMs);
 
 	Rundown *m_rd;
 	Settings *m_settings;
@@ -75,6 +80,14 @@ private:
 	qint64 m_takeAt = 0;
 	bool m_programIsElsewhere = false; // a live scene is on program
 	int m_gen[3] = {0, 0, 0};
+
+	// Coming back from a live scene, the next player is started a moment early (muted, paused on
+	// its first frame, active) so the cut back has a picture on the very first frame.
+	struct Preroll {
+		Layer layer = LayerNone;
+		bool paused = false;
+	} m_preroll;
+	QTimer m_prerollTimer;
 
 	// A file that must be moved to the right point once it is playing.
 	struct Seek {

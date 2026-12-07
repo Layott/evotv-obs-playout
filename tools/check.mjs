@@ -34,6 +34,12 @@ function readLog() {
 	if (!f) return null;
 	return { file: f, text: readFileSync(f, "utf8") };
 }
+// Every OBS log of the portable install, newest last (the resume test runs in its own OBS session).
+function readAllLogs() {
+	const dir = join(OBS, "config", "obs-studio", "logs");
+	if (!existsSync(dir)) return null;
+	return readdirSync(dir).filter((f) => f.endsWith(".txt")).sort().map((f) => readFileSync(join(dir, f), "utf8")).join(String.fromCharCode(10));
+}
 function listFiles() {
 	return git("ls-files", "-co", "--exclude-standard").split("\n").filter(Boolean);
 }
@@ -120,9 +126,9 @@ const checks = {
 		console.log("OK live switch and return");
 	},
 	resume() {
-		const l = readLog();
-		if (!l) return fail("no OBS log");
-		const lines = l.text.split("\n").filter((x) => /\[evotv-playout\] resume item=/.test(x));
+		const all = readAllLogs();
+		if (!all) return fail("no OBS log");
+		const lines = all.split("\n").filter((x) => /\[evotv-playout\] resume item=/.test(x));
 		if (!lines.length) return fail("no resume lines in the log");
 		for (const x of lines) {
 			const m = /diff=(-?\d+)/.exec(x);

@@ -3,6 +3,7 @@
 #include "settings.hpp"
 
 #include <QDateTime>
+#include <cstdlib>
 #include <QDir>
 #include <QTimeZone>
 #include <QFileInfo>
@@ -38,6 +39,8 @@ PlayoutEngine::PlayoutEngine(Rundown *rundown, Settings *settings, NowAiring *no
 	m_precise.setSingleShot(true);
 	m_precise.setTimerType(Qt::PreciseTimer);
 	connect(&m_precise, &QTimer::timeout, this, &PlayoutEngine::tick);
+	m_prerollTimer.setInterval(30);
+	connect(&m_prerollTimer, &QTimer::timeout, this, &PlayoutEngine::prerollPoll);
 	connect(m_rd, &Rundown::changed, this, [this]() {
 		if (m_on)
 			tick();
@@ -177,6 +180,7 @@ void PlayoutEngine::hideLayer(Layer l)
 bool PlayoutEngine::bringOnAir(Layer in, int handoverMs)
 {
 	const Layer out = m_onLayer;
+	const bool prerolled = takePreroll(in);
 	bool ok = withLayer(in, [&](obs_scene_t *scene, obs_sceneitem_t *item, obs_source_t *src) {
 		int maxPos = 0;
 		for (int i = 0; i < 3; ++i)
@@ -185,7 +189,7 @@ bool PlayoutEngine::bringOnAir(Layer in, int handoverMs)
 		obs_sceneitem_set_order_position(item, maxPos);
 		const bool wasVisible = obs_sceneitem_visible(item);
 		obs_sceneitem_set_visible(item, true);
-		if (wasVisible) // still in a handover: start it again from the top
+		if (wasVisible && !prerolled) // still in a handover: start it again from the top
 			obs_source_media_restart(src);
 		++m_gen[in];
 	});
@@ -385,12 +389,32 @@ void PlayoutEngine::tick()
 			st = obs_source_media_get_state(src);
 		});
 		if (st == OBS_MEDIA_STATE_ENDED) {
-			takeFiller(now, "ended");
-			emit stateChanged();
+			qint64 mt = -1, md = -1;
+			withLayer(m_onLayer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+				mt = obs_source_media_get_time(src);
+				md = obs_source_media_get_duration(src);
+			});
+			blog(LOG_INFO, "[evotv-playout] media ended item=%s time=%lld duration=%lld since-take=%lld",
+			     m_itemId.toUtf8().constData(), ll(mt), ll(md), ll(now - m_takeAt));
+			// A finished file reports its time as 0, so judge by the schedule instead: if we are
+			// well short of the file's length, it was stopped early, not finished.
+			const auto cur = m_rd->find(m_itemId);
+			const qint64 expected = cur ? now - cur->startMs : 0;
+			if (md > 0 && expected < md - 2500) {
+				// Stopped early (the scene was switched away and back, or the player was
+				// restarted by hand): take the item again at the right point.
+				blog(LOG_INFO, "[evotv-playout] media stopped early, taking item=%s again",
+				     m_itemId.toUtf8().constData());
+				m_key.clear();
+			} else {
+				takeFiller(now, "ended");
+				emit stateChanged();
+			}
 		}
 	}
 	checkSeek(now);
 	preload(now);
+	prerollTick(now);
 	armTimer(now);
 }
 
@@ -408,31 +432,141 @@ void PlayoutEngine::checkSeek(qint64 now)
 		st = obs_source_media_get_state(src);
 	});
 	if (st == OBS_MEDIA_STATE_PLAYING) {
-		const qint64 offset = now - item->startMs;
-		const Layer layer = m_seek.layer;
-		withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
-			obs_source_media_set_time(src, offset);
-		});
 		m_seek.active = false;
-		const QString id = item->id;
-		QTimer::singleShot(700, this, [this, layer, id]() {
-			auto it = m_rd->find(id);
-			if (!it)
-				return;
-			const qint64 t = QDateTime::currentMSecsSinceEpoch();
-			qint64 actual = -1;
-			withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
-				actual = obs_source_media_get_time(src);
-			});
-			const qint64 target = t - it->startMs;
-			blog(LOG_INFO, "[evotv-playout] resume item=%s target=%lld actual=%lld diff=%lld",
-			     id.toUtf8().constData(), ll(target), ll(actual), ll(actual - target));
-		});
+		seekTo(item->id, m_seek.layer, 0, 300);
 	} else if (++m_seek.polls > 60) {
 		blog(LOG_WARNING, "[evotv-playout] could not seek item=%s (player state %d)",
 		     m_seek.itemId.toUtf8().constData(), int(st));
 		m_seek.active = false;
 	}
+}
+
+void PlayoutEngine::cancelPreroll()
+{
+	if (m_preroll.layer == LayerNone)
+		return;
+	const Layer l = m_preroll.layer;
+	m_preroll = Preroll();
+	m_prerollTimer.stop();
+	withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *item, obs_source_t *src) {
+		obs_source_dec_active(src);
+		obs_source_set_muted(src, false);
+		obs_sceneitem_set_visible(item, false);
+		obs_source_media_stop(src);
+	});
+}
+
+bool PlayoutEngine::takePreroll(Layer in)
+{
+	if (m_preroll.layer != in)
+		return false;
+	const bool paused = m_preroll.paused;
+	m_preroll = Preroll();
+	m_prerollTimer.stop();
+	withLayer(in, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		obs_source_set_muted(src, false);
+		if (paused)
+			obs_source_media_play_pause(src, false);
+	});
+	// Our extra "active" hold is released once the scene switch has made it truly active.
+	QTimer::singleShot(1500, this, [this, in]() {
+		withLayer(in, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) { obs_source_dec_active(src); });
+	});
+	return true;
+}
+
+void PlayoutEngine::prerollPoll()
+{
+	if (m_preroll.layer == LayerNone || m_preroll.paused)
+		return;
+	withLayer(m_preroll.layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		if (obs_source_media_get_state(src) == OBS_MEDIA_STATE_PLAYING && obs_source_media_get_time(src) > 0) {
+			obs_source_media_play_pause(src, true); // hold on the first frame
+			m_preroll.paused = true;
+		}
+	});
+	if (m_preroll.paused)
+		m_prerollTimer.stop();
+}
+
+// While a live scene is on air and the next thing is a file or the filler, start that layer a
+// moment early so the cut back is not black on the first frames.
+void PlayoutEngine::prerollTick(qint64 now)
+{
+	if (m_mode != Mode::Live || !m_programIsElsewhere) {
+		cancelPreroll();
+		return;
+	}
+	const qint64 nb = m_rd->nextBoundaryAfter(now);
+	if (nb < 0 || nb - now > 900)
+		return;
+	const auto up = m_rd->onAirAt(nb);
+	Layer target = LayerFiller;
+	if (up) {
+		if (up->kind != Item::File || !QFileInfo::exists(up->path)) {
+			cancelPreroll();
+			return;
+		}
+		target = (m_lastPlayer == LayerA) ? LayerB : LayerA;
+		if (playerPath(target) != QDir::toNativeSeparators(up->path))
+			setPlayerFile(target, up->path);
+	} else if (m_settings->fillerPath.isEmpty() || !QFileInfo::exists(m_settings->fillerPath)) {
+		return;
+	}
+	if (m_preroll.layer == target)
+		return;
+	cancelPreroll();
+	bool ok = withLayer(target, [&](obs_scene_t *scene, obs_sceneitem_t *item, obs_source_t *src) {
+		int maxPos = 0;
+		for (int i = 0; i < 3; ++i)
+			if (obs_sceneitem_t *it = obs_scene_find_source(scene, kLayerNames[i]))
+				maxPos = std::max(maxPos, int(obs_sceneitem_get_order_position(it)));
+		obs_sceneitem_set_order_position(item, maxPos);
+		obs_source_set_muted(src, true);
+		obs_sceneitem_set_visible(item, true);
+		obs_source_inc_active(src);
+		obs_source_media_restart(src);
+	});
+	if (ok) {
+		m_preroll.layer = target;
+		m_preroll.paused = false;
+		m_prerollTimer.start();
+		blog(LOG_INFO, "[evotv-playout] preroll layer=%d", int(target));
+	}
+}
+
+// Move a file that is already playing to where the schedule says it should be. A seek takes a
+// moment to land, so aim a little ahead, measure, and correct up to three times.
+void PlayoutEngine::seekTo(const QString &id, Layer layer, int attempt, qint64 leadMs)
+{
+	auto it = m_rd->find(id);
+	if (!it || m_itemId != id || layer != m_onLayer)
+		return;
+	const qint64 t = QDateTime::currentMSecsSinceEpoch();
+	withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		obs_source_media_set_time(src, std::max<qint64>(0, t - it->startMs + leadMs));
+	});
+	QTimer::singleShot(2500, this, [this, id, layer, attempt, leadMs]() {
+		auto item = m_rd->find(id);
+		if (!item || m_itemId != id || layer != m_onLayer)
+			return;
+		const qint64 t2 = QDateTime::currentMSecsSinceEpoch();
+		qint64 actual = -1;
+		withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+			actual = obs_source_media_get_time(src);
+		});
+		const qint64 target = t2 - item->startMs;
+		const qint64 diff = actual - target;
+		if (std::llabs(diff) > 400 && attempt < 2) {
+			blog(LOG_INFO, "[evotv-playout] resume-try item=%s attempt=%d diff=%lld lead=%lld",
+			     id.toUtf8().constData(), attempt + 1, ll(diff), ll(leadMs));
+			// A seek in the middle of playing lands about 0.9 s late; later corrections learn from the error.
+			seekTo(id, layer, attempt + 1, attempt == 0 ? 900 : leadMs - diff);
+			return;
+		}
+		blog(LOG_INFO, "[evotv-playout] resume item=%s target=%lld actual=%lld diff=%lld",
+		     id.toUtf8().constData(), ll(target), ll(actual), ll(diff));
+	});
 }
 
 // Open the next file on the idle player a few seconds early so the cut has no black.
@@ -509,6 +643,7 @@ void PlayoutEngine::start()
 
 void PlayoutEngine::stop()
 {
+	cancelPreroll();
 	m_on = false;
 	m_housekeeping.stop();
 	m_precise.stop();

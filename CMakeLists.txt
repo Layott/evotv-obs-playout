@@ -77,3 +77,16 @@ add_custom_command(
 add_test(NAME rundown-tests COMMAND rundown-tests)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# Media Foundation length probe test (needs a clip made by tools/make-test-clips.mjs).
+if(WIN32)
+  add_executable(probe-test tests/probe-test.cpp src/media-probe.cpp src/media-probe.hpp)
+  target_link_libraries(probe-test PRIVATE Qt6::Core mfplat mfreadwrite mfuuid ole32 propsys)
+  set_target_properties(probe-test PROPERTIES AUTOMOC ON)
+  add_custom_command(
+    TARGET probe-test
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:probe-test> $<TARGET_FILE_DIR:probe-test>
+    COMMAND_EXPAND_LISTS
+  )
+endif()
