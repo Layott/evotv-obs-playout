@@ -1,0 +1,50 @@
+#include "settings.hpp"
+#include "secret-store.hpp"
+
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+QString Settings::secret() const
+{
+	return SecretStore::decrypt(secretEnc);
+}
+
+void Settings::setSecret(const QString &s)
+{
+	secretEnc = SecretStore::encrypt(s);
+}
+
+bool Settings::load(const QString &path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+		return false;
+	const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+	fillerPath = o["fillerPath"].toString();
+	fillerTitle = o["fillerTitle"].toString("EVO TV");
+	apiBase = o["apiBase"].toString("https://api.evotv.co");
+	streamId = o["streamId"].toString();
+	secretEnc = o["secretDpapi"].toString();
+	report = o["report"].toBool(true);
+	automation = o["automation"].toBool(false);
+	return true;
+}
+
+bool Settings::save(const QString &path) const
+{
+	QJsonObject o;
+	o["fillerPath"] = fillerPath;
+	o["fillerTitle"] = fillerTitle;
+	o["apiBase"] = apiBase;
+	o["streamId"] = streamId;
+	o["secretDpapi"] = secretEnc;
+	o["report"] = report;
+	o["automation"] = automation;
+	QSaveFile f(path);
+	if (!f.open(QIODevice::WriteOnly))
+		return false;
+	f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+	return f.commit();
+}

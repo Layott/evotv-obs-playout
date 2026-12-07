@@ -1,0 +1,86 @@
+#pragma once
+// The OBS side: owns the "EVO TV Playout" scene (filler + two players), the clock, and the takes.
+#include <QObject>
+#include <QString>
+#include <QTimer>
+#include <optional>
+
+#include "rundown.hpp"
+
+struct Settings;
+class NowAiring;
+
+class PlayoutEngine : public QObject {
+	Q_OBJECT
+public:
+	enum class Mode { Off, File, Filler, Live };
+	enum Layer { LayerFiller = 0, LayerA = 1, LayerB = 2, LayerNone = -1 };
+
+	PlayoutEngine(Rundown *rundown, Settings *settings, NowAiring *nowAiring, QObject *parent = nullptr);
+	~PlayoutEngine() override;
+
+	bool automationOn() const { return m_on; }
+	void setAutomation(bool on);
+	Mode mode() const { return m_mode; }
+	QString currentItemId() const { return m_itemId; }
+	// Call after the filler settings change.
+	void applyFiller();
+	void onStreamingStarted();
+	void restart(); // scene collection changed: build the scene again
+	void shutdown(); // module unload: stop timers, leave OBS clean
+
+	static const char *sceneName();
+
+signals:
+	void stateChanged();
+	void automationChanged(bool on);
+
+private slots:
+	void tick();
+
+private:
+	struct Ctx;
+	void start();
+	void stop();
+	void takeFor(const std::optional<Item> &cur, qint64 now);
+	void takeFile(const Item &item, qint64 now, const QString &reason);
+	void takeFiller(qint64 now, const QString &reason);
+	void takeLive(const Item &item, qint64 now, const QString &reason);
+	bool bringOnAir(Layer in, int handoverMs);
+	void hideLayer(Layer l);
+	void preload(qint64 now);
+	void armTimer(qint64 now);
+	void returnToPlayoutScene();
+	void switchProgramScene(const QString &name);
+	void reportFiller(qint64 now);
+	bool ensureScene();
+	QString playerPath(Layer l);
+	void setPlayerFile(Layer l, const QString &path);
+	void checkSeek(qint64 now);
+
+	Rundown *m_rd;
+	Settings *m_settings;
+	NowAiring *m_now;
+	QTimer m_housekeeping;
+	QTimer m_precise;
+	qint64 m_armedFor = -1;
+
+	bool m_on = false;
+	bool m_startup = false;
+	Mode m_mode = Mode::Off;
+	QString m_key;      // what is on air now (id|start|source) or "gap"
+	QString m_itemId;
+	Layer m_onLayer = LayerNone;
+	Layer m_lastPlayer = LayerB; // next file goes to A
+	qint64 m_takeAt = 0;
+	bool m_programIsElsewhere = false; // a live scene is on program
+	int m_gen[3] = {0, 0, 0};
+
+	// A file that must be moved to the right point once it is playing.
+	struct Seek {
+		bool active = false;
+		Layer layer = LayerNone;
+		QString itemId;
+		int polls = 0;
+	} m_seek;
+};

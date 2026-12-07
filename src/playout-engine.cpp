@@ -1,0 +1,538 @@
+#include "playout-engine.hpp"
+#include "now-airing.hpp"
+#include "settings.hpp"
+
+#include <QDateTime>
+#include <QDir>
+#include <QTimeZone>
+#include <QFileInfo>
+#include <obs-frontend-api.h>
+#include <obs-module.h>
+#include <obs.hpp>
+
+static const char *kScene = "EVO TV Playout";
+static const char *kLayerNames[3] = {"EVO TV Filler", "EVO TV Player A", "EVO TV Player B"};
+
+const char *PlayoutEngine::sceneName()
+{
+	return kScene;
+}
+
+static const char *u8(const QString &s, QByteArray &hold)
+{
+	hold = s.toUtf8();
+	hold.replace('"', '\'');
+	return hold.constData();
+}
+
+static long long ll(qint64 v)
+{
+	return static_cast<long long>(v);
+}
+
+PlayoutEngine::PlayoutEngine(Rundown *rundown, Settings *settings, NowAiring *nowAiring, QObject *parent)
+	: QObject(parent), m_rd(rundown), m_settings(settings), m_now(nowAiring)
+{
+	m_housekeeping.setInterval(250);
+	connect(&m_housekeeping, &QTimer::timeout, this, &PlayoutEngine::tick);
+	m_precise.setSingleShot(true);
+	m_precise.setTimerType(Qt::PreciseTimer);
+	connect(&m_precise, &QTimer::timeout, this, &PlayoutEngine::tick);
+	connect(m_rd, &Rundown::changed, this, [this]() {
+		if (m_on)
+			tick();
+	});
+}
+
+PlayoutEngine::~PlayoutEngine() = default;
+
+void PlayoutEngine::shutdown()
+{
+	m_housekeeping.stop();
+	m_precise.stop();
+	m_on = false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scene and layers
+
+bool PlayoutEngine::ensureScene()
+{
+	OBSSourceAutoRelease sceneSrc = obs_get_source_by_name(kScene);
+	if (!sceneSrc) {
+		// The frontend keeps the scene once it has seen it created; release our own reference.
+		obs_scene_t *created = obs_scene_create(kScene);
+		if (!created)
+			return false;
+		sceneSrc = obs_get_source_by_name(kScene);
+		obs_scene_release(created);
+	}
+	obs_scene_t *scene = obs_scene_from_source(sceneSrc);
+	if (!scene)
+		return false;
+
+	obs_video_info ovi{};
+	obs_get_video_info(&ovi);
+	vec2 pos{float(ovi.base_width) / 2.f, float(ovi.base_height) / 2.f};
+	vec2 bounds{float(ovi.base_width), float(ovi.base_height)};
+
+	for (int i = 0; i < 3; ++i) {
+		obs_sceneitem_t *item = obs_scene_find_source(scene, kLayerNames[i]);
+		if (!item) {
+			OBSSourceAutoRelease src = obs_get_source_by_name(kLayerNames[i]);
+			if (!src) {
+				OBSDataAutoRelease d = obs_data_create();
+				obs_data_set_bool(d, "is_local_file", true);
+				obs_data_set_bool(d, "looping", i == LayerFiller);
+				obs_data_set_bool(d, "restart_on_activate", true);
+				obs_data_set_bool(d, "close_when_inactive", false);
+				obs_data_set_bool(d, "hw_decode", true);
+				obs_data_set_bool(d, "clear_on_media_end", false);
+				obs_data_set_int(d, "speed_percent", 100);
+				src = obs_source_create("ffmpeg_source", kLayerNames[i], d, nullptr);
+			}
+			if (!src)
+				return false;
+			item = obs_scene_add(scene, src);
+			if (!item)
+				return false;
+			obs_sceneitem_set_visible(item, false);
+		}
+		obs_sceneitem_set_pos(item, &pos);
+		obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+		obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+		obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+		obs_sceneitem_set_bounds(item, &bounds);
+		// Re-assert the player settings (a scene collection may have changed them).
+		OBSSourceAutoRelease src = obs_get_source_by_name(kLayerNames[i]);
+		if (src) {
+			OBSDataAutoRelease d = obs_data_create();
+			obs_data_set_bool(d, "is_local_file", true);
+			obs_data_set_bool(d, "looping", i == LayerFiller);
+			obs_data_set_bool(d, "restart_on_activate", true);
+			obs_data_set_bool(d, "close_when_inactive", false);
+			obs_data_set_bool(d, "hw_decode", true);
+			obs_data_set_bool(d, "clear_on_media_end", false);
+			obs_data_set_int(d, "speed_percent", 100);
+			obs_source_update(src, d);
+		}
+	}
+	return true;
+}
+
+// Run f(item, source) on one of our layers, looked up by name each time.
+template<typename F> static bool withLayer(int layer, F f)
+{
+	OBSSourceAutoRelease sceneSrc = obs_get_source_by_name(kScene);
+	if (!sceneSrc)
+		return false;
+	obs_scene_t *scene = obs_scene_from_source(sceneSrc);
+	if (!scene)
+		return false;
+	obs_sceneitem_t *item = obs_scene_find_source(scene, kLayerNames[layer]);
+	if (!item)
+		return false;
+	obs_source_t *src = obs_sceneitem_get_source(item);
+	f(scene, item, src);
+	return true;
+}
+
+QString PlayoutEngine::playerPath(Layer l)
+{
+	QString out;
+	withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		OBSDataAutoRelease d = obs_source_get_settings(src);
+		out = QString::fromUtf8(obs_data_get_string(d, "local_file"));
+	});
+	return out;
+}
+
+void PlayoutEngine::setPlayerFile(Layer l, const QString &path)
+{
+	withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		OBSDataAutoRelease d = obs_data_create();
+		obs_data_set_string(d, "local_file", QDir::toNativeSeparators(path).toUtf8().constData());
+		obs_source_update(src, d);
+	});
+}
+
+void PlayoutEngine::applyFiller()
+{
+	if (!m_on)
+		return;
+	if (!m_settings->fillerPath.isEmpty() && playerPath(LayerFiller) != QDir::toNativeSeparators(m_settings->fillerPath))
+		setPlayerFile(LayerFiller, m_settings->fillerPath);
+}
+
+void PlayoutEngine::hideLayer(Layer l)
+{
+	withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *item, obs_source_t *src) {
+		obs_sceneitem_set_visible(item, false);
+		obs_source_media_stop(src);
+	});
+}
+
+// Make layer `in` visible above the other two of OUR layers, pause the one that was on air, and
+// hide it after handoverMs. Overlays the operator added above our layers stay above.
+bool PlayoutEngine::bringOnAir(Layer in, int handoverMs)
+{
+	const Layer out = m_onLayer;
+	bool ok = withLayer(in, [&](obs_scene_t *scene, obs_sceneitem_t *item, obs_source_t *src) {
+		int maxPos = 0;
+		for (int i = 0; i < 3; ++i)
+			if (obs_sceneitem_t *it = obs_scene_find_source(scene, kLayerNames[i]))
+				maxPos = std::max(maxPos, int(obs_sceneitem_get_order_position(it)));
+		obs_sceneitem_set_order_position(item, maxPos);
+		const bool wasVisible = obs_sceneitem_visible(item);
+		obs_sceneitem_set_visible(item, true);
+		if (wasVisible) // still in a handover: start it again from the top
+			obs_source_media_restart(src);
+		++m_gen[in];
+	});
+	if (!ok)
+		return false;
+	if (out != LayerNone && out != in) {
+		withLayer(out, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+			obs_source_media_play_pause(src, true); // stop its sound at once
+		});
+		const int gen = m_gen[out];
+		QTimer::singleShot(handoverMs, this, [this, out, gen]() {
+			if (m_gen[out] == gen && m_onLayer != out)
+				hideLayer(out);
+		});
+	}
+	m_onLayer = in;
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Program scene
+
+void PlayoutEngine::switchProgramScene(const QString &name)
+{
+	OBSSourceAutoRelease target = obs_get_source_by_name(name.toUtf8().constData());
+	if (!target)
+		return;
+	OBSSourceAutoRelease current = obs_frontend_get_current_scene();
+	if (current && target == current)
+		return;
+	if (obs_frontend_preview_program_mode_active()) {
+		obs_frontend_set_current_preview_scene(target);
+		obs_frontend_preview_program_trigger_transition();
+	} else {
+		obs_frontend_set_current_scene(target);
+	}
+}
+
+void PlayoutEngine::returnToPlayoutScene()
+{
+	OBSSourceAutoRelease current = obs_frontend_get_current_scene();
+	const QString cur = current ? QString::fromUtf8(obs_source_get_name(current)) : QString();
+	if (cur != kScene) {
+		switchProgramScene(kScene);
+		blog(LOG_INFO, "[evotv-playout] live return scene=\"%s\"", kScene);
+	}
+	m_programIsElsewhere = false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Takes
+
+void PlayoutEngine::reportFiller(qint64 now)
+{
+	QString sub;
+	if (auto n = m_rd->nextAfter(now))
+		sub = "Next: " + n->title + " at " + m_rd->timeOf(n->startMs).toString("HH:mm");
+	m_now->report(m_settings->fillerTitle.isEmpty() ? "EVO TV" : m_settings->fillerTitle, sub, now, 0);
+}
+
+void PlayoutEngine::takeFiller(qint64 now, const QString &reason)
+{
+	if (m_programIsElsewhere)
+		returnToPlayoutScene();
+	const qint64 sched = m_rd->lastBoundaryAtOrBefore(now);
+	const QString rs = reason;
+	if (m_settings->fillerPath.isEmpty() || !QFileInfo::exists(m_settings->fillerPath))
+		blog(LOG_WARNING, "[evotv-playout] filler file is not set or missing; the gap will be empty");
+	bringOnAir(LayerFiller, 400);
+	m_mode = Mode::Filler;
+	m_itemId.clear();
+	m_takeAt = now;
+	const qint64 sc = (reason == "boundary" && sched >= 0) ? sched : now;
+	blog(LOG_INFO, "[evotv-playout] take filler reason=%s scheduled=%lld actual=%lld late=%lldms",
+	     rs.toUtf8().constData(), ll(sc), ll(now), ll(now - sc));
+	reportFiller(now);
+}
+
+void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason)
+{
+	if (!QFileInfo::exists(item.path)) {
+		blog(LOG_WARNING, "[evotv-playout] file missing for item=%s path=\"%s\", using filler",
+		     item.id.toUtf8().constData(), item.path.toUtf8().constData());
+		takeFiller(now, "missing");
+		m_itemId = item.id;
+		return;
+	}
+	if (m_programIsElsewhere)
+		returnToPlayoutScene();
+	const Layer in = (m_lastPlayer == LayerA) ? LayerB : LayerA;
+	const QString nativePath = QDir::toNativeSeparators(item.path);
+	if (playerPath(in) != nativePath)
+		setPlayerFile(in, item.path);
+	bringOnAir(in, 400);
+	m_lastPlayer = in;
+	m_mode = Mode::File;
+	m_itemId = item.id;
+	m_takeAt = now;
+	const qint64 offset = std::max<qint64>(0, now - item.startMs);
+	const qint64 sched = (reason == "boundary") ? m_rd->lastBoundaryAtOrBefore(now) : now;
+	const qint64 sc = sched >= 0 ? sched : now;
+	QByteArray h;
+	blog(LOG_INFO,
+	     "[evotv-playout] take item=%s kind=file reason=%s scheduled=%lld actual=%lld late=%lldms offset=%lld title=\"%s\"",
+	     item.id.toUtf8().constData(), reason.toUtf8().constData(), ll(sc), ll(now), ll(now - sc), ll(offset),
+	     u8(item.title, h));
+	if (offset > 1000) {
+		m_seek.active = true;
+		m_seek.layer = in;
+		m_seek.itemId = item.id;
+		m_seek.polls = 0;
+	} else {
+		m_seek.active = false;
+	}
+	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
+}
+
+void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason)
+{
+	OBSSourceAutoRelease target = obs_get_source_by_name(item.scene.toUtf8().constData());
+	if (!target) {
+		blog(LOG_WARNING, "[evotv-playout] live scene \"%s\" not found, using filler",
+		     item.scene.toUtf8().constData());
+		takeFiller(now, "missing");
+		m_itemId = item.id;
+		return;
+	}
+	// Quiet the file player that was on air; it is hidden after the scene change has settled.
+	const Layer out = m_onLayer;
+	if (out != LayerNone) {
+		withLayer(out, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+			obs_source_media_play_pause(src, true);
+		});
+		const int gen = m_gen[out];
+		QTimer::singleShot(1500, this, [this, out, gen]() {
+			if (m_gen[out] == gen && m_onLayer != out)
+				hideLayer(out);
+		});
+	}
+	m_onLayer = LayerNone;
+	m_mode = Mode::Live;
+	m_itemId = item.id;
+	m_takeAt = now;
+	m_seek.active = false;
+	m_programIsElsewhere = true;
+	switchProgramScene(item.scene);
+	const qint64 sched = (reason == "boundary") ? m_rd->lastBoundaryAtOrBefore(now) : now;
+	const qint64 sc = sched >= 0 ? sched : now;
+	QByteArray h, h2;
+	blog(LOG_INFO, "[evotv-playout] live switch scene=\"%s\" item=%s", u8(item.scene, h),
+	     item.id.toUtf8().constData());
+	blog(LOG_INFO,
+	     "[evotv-playout] take item=%s kind=live reason=%s scheduled=%lld actual=%lld late=%lldms offset=%lld title=\"%s\"",
+	     item.id.toUtf8().constData(), reason.toUtf8().constData(), ll(sc), ll(now), ll(now - sc),
+	     ll(std::max<qint64>(0, now - item.startMs)), u8(item.title, h2));
+	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
+}
+
+void PlayoutEngine::takeFor(const std::optional<Item> &cur, qint64 now)
+{
+	QString reason;
+	const qint64 lb = m_rd->lastBoundaryAtOrBefore(now);
+	if (m_startup)
+		reason = "start";
+	else if (lb >= 0 && now - lb <= 2000)
+		reason = "boundary";
+	else
+		reason = "edit";
+	if (!cur) {
+		takeFiller(now, reason);
+	} else if (cur->kind == Item::Live) {
+		takeLive(*cur, now, reason);
+	} else {
+		takeFile(*cur, now, reason);
+	}
+	emit stateChanged();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clock
+
+void PlayoutEngine::tick()
+{
+	if (!m_on)
+		return;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	const auto cur = m_rd->onAirAt(now);
+	const QString key = cur ? cur->key() : QString("gap");
+	if (m_startup || key != m_key) {
+		m_key = key;
+		takeFor(cur, now);
+		m_startup = false;
+	} else if (m_mode == Mode::File && !m_seek.active && now - m_takeAt > 1000 && m_onLayer != LayerNone) {
+		// A file that ends before its slot: filler until the next boundary.
+		obs_media_state st = OBS_MEDIA_STATE_NONE;
+		withLayer(m_onLayer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+			st = obs_source_media_get_state(src);
+		});
+		if (st == OBS_MEDIA_STATE_ENDED) {
+			takeFiller(now, "ended");
+			emit stateChanged();
+		}
+	}
+	checkSeek(now);
+	preload(now);
+	armTimer(now);
+}
+
+void PlayoutEngine::checkSeek(qint64 now)
+{
+	if (!m_seek.active)
+		return;
+	auto item = m_rd->find(m_seek.itemId);
+	if (!item || m_seek.layer == LayerNone || m_itemId != m_seek.itemId) {
+		m_seek.active = false;
+		return;
+	}
+	obs_media_state st = OBS_MEDIA_STATE_NONE;
+	withLayer(m_seek.layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		st = obs_source_media_get_state(src);
+	});
+	if (st == OBS_MEDIA_STATE_PLAYING) {
+		const qint64 offset = now - item->startMs;
+		const Layer layer = m_seek.layer;
+		withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+			obs_source_media_set_time(src, offset);
+		});
+		m_seek.active = false;
+		const QString id = item->id;
+		QTimer::singleShot(700, this, [this, layer, id]() {
+			auto it = m_rd->find(id);
+			if (!it)
+				return;
+			const qint64 t = QDateTime::currentMSecsSinceEpoch();
+			qint64 actual = -1;
+			withLayer(layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+				actual = obs_source_media_get_time(src);
+			});
+			const qint64 target = t - it->startMs;
+			blog(LOG_INFO, "[evotv-playout] resume item=%s target=%lld actual=%lld diff=%lld",
+			     id.toUtf8().constData(), ll(target), ll(actual), ll(actual - target));
+		});
+	} else if (++m_seek.polls > 60) {
+		blog(LOG_WARNING, "[evotv-playout] could not seek item=%s (player state %d)",
+		     m_seek.itemId.toUtf8().constData(), int(st));
+		m_seek.active = false;
+	}
+}
+
+// Open the next file on the idle player a few seconds early so the cut has no black.
+void PlayoutEngine::preload(qint64 now)
+{
+	const auto n = m_rd->nextAfter(now);
+	if (!n || n->kind != Item::File || n->startMs - now > 8000)
+		return;
+	const Layer idle = (m_lastPlayer == LayerA) ? LayerB : LayerA;
+	const QString nativePath = QDir::toNativeSeparators(n->path);
+	if (playerPath(idle) == nativePath)
+		return;
+	bool visible = false;
+	withLayer(idle, [&](obs_scene_t *, obs_sceneitem_t *item, obs_source_t *) {
+		visible = obs_sceneitem_visible(item);
+	});
+	if (visible || !QFileInfo::exists(n->path))
+		return;
+	setPlayerFile(idle, n->path);
+}
+
+void PlayoutEngine::armTimer(qint64 now)
+{
+	const qint64 nb = m_rd->nextBoundaryAfter(now);
+	if (nb < 0) {
+		m_precise.stop();
+		m_armedFor = -1;
+		return;
+	}
+	if (!m_precise.isActive() || m_armedFor != nb) {
+		m_armedFor = nb;
+		m_precise.start(int(std::max<qint64>(1, nb - now)));
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// On and off
+
+void PlayoutEngine::setAutomation(bool on)
+{
+	if (on == m_on)
+		return;
+	if (on)
+		start();
+	else
+		stop();
+	emit automationChanged(m_on);
+	emit stateChanged();
+}
+
+void PlayoutEngine::start()
+{
+	if (!ensureScene()) {
+		blog(LOG_ERROR, "[evotv-playout] could not create the playout scene");
+		return;
+	}
+	for (int i = 0; i < 3; ++i)
+		hideLayer(Layer(i));
+	m_onLayer = LayerNone;
+	m_seek.active = false;
+	if (!m_settings->fillerPath.isEmpty())
+		setPlayerFile(LayerFiller, m_settings->fillerPath);
+	m_on = true;
+	m_startup = true;
+	m_key.clear();
+	// Program shows the playout scene unless a live block is due.
+	const auto cur = m_rd->onAirAt(QDateTime::currentMSecsSinceEpoch());
+	if (!cur || cur->kind != Item::Live)
+		switchProgramScene(kScene);
+	blog(LOG_INFO, "[evotv-playout] automation on");
+	m_housekeeping.start();
+	tick();
+}
+
+void PlayoutEngine::stop()
+{
+	m_on = false;
+	m_housekeeping.stop();
+	m_precise.stop();
+	m_armedFor = -1;
+	m_seek.active = false;
+	for (int i = 0; i < 3; ++i)
+		hideLayer(Layer(i));
+	m_onLayer = LayerNone;
+	m_mode = Mode::Off;
+	m_itemId.clear();
+	m_key.clear();
+	blog(LOG_INFO, "[evotv-playout] automation off");
+}
+
+void PlayoutEngine::restart()
+{
+	if (!m_on)
+		return;
+	stop();
+	start();
+	emit stateChanged();
+}
+
+void PlayoutEngine::onStreamingStarted()
+{
+	m_now->resend();
+}

@@ -1,0 +1,79 @@
+cmake_minimum_required(VERSION 3.28...3.30)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCOPE)
+
+project(${_name} VERSION ${_version})
+
+option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" OFF)
+option(ENABLE_QT "Use Qt functionality" OFF)
+
+include(compilerconfig)
+include(defaults)
+include(helpers)
+
+add_library(${CMAKE_PROJECT_NAME} MODULE)
+
+find_package(libobs REQUIRED)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
+
+if(ENABLE_FRONTEND_API)
+  find_package(obs-frontend-api REQUIRED)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
+endif()
+
+if(ENABLE_QT)
+  find_package(Qt6 REQUIRED COMPONENTS Widgets Core Network)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets Qt6::Network)
+  target_compile_options(
+    ${CMAKE_PROJECT_NAME}
+    PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
+  )
+  set_target_properties(
+    ${CMAKE_PROJECT_NAME}
+    PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
+  )
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+target_sources(
+  ${CMAKE_PROJECT_NAME}
+  PRIVATE
+    src/plugin-main.cpp
+    src/rundown.cpp
+    src/rundown.hpp
+    src/media-probe.cpp
+    src/media-probe.hpp
+    src/settings.cpp
+    src/settings.hpp
+    src/secret-store.cpp
+    src/secret-store.hpp
+    src/now-airing.cpp
+    src/now-airing.hpp
+    src/playout-engine.cpp
+    src/playout-engine.hpp
+    src/playout-dock.cpp
+    src/playout-dock.hpp
+    src/dialogs.cpp
+    src/dialogs.hpp
+)
+
+if(WIN32)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys)
+endif()
+
+# Unit tests: a plain executable with its own asserts (Qt Test is not in the deps).
+enable_testing()
+add_executable(rundown-tests tests/rundown-tests.cpp src/rundown.cpp src/rundown.hpp)
+target_link_libraries(rundown-tests PRIVATE Qt6::Core)
+set_target_properties(rundown-tests PROPERTIES AUTOMOC ON)
+add_custom_command(
+  TARGET rundown-tests
+  POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:rundown-tests> $<TARGET_FILE_DIR:rundown-tests>
+  COMMAND_EXPAND_LISTS
+)
+add_test(NAME rundown-tests COMMAND rundown-tests)
+
+set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
