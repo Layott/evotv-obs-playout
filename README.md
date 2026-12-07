@@ -25,13 +25,24 @@ loads on OBS 32 and 33.
 
 ## Building the schedule
 
-- **Add files**: choose one or more videos. Their lengths are read from the files. They are placed
-  one after another, starting after the selected row, after the last item of the day, or at a time
-  you type. You can also drag files from Explorer onto the table.
+- **Add files**: choose one or more videos. A preview table lists one row per file: the file name,
+  its full length (read from the file), **In** and **Out** (hh:mm:ss, Out 00:00:00 means to the end of
+  the file), how long it plays, and **Airs 10:00:30 to 10:02:30**. The files are placed one after
+  another, starting after the selected row, after the last item of the day, or at a time you type, and
+  every row's air time is recomputed instantly when you change In, Out, the start choice or the time.
+  Times are in the PC's zone. You can also drag files from Explorer onto the table (the same preview opens).
+- **In and Out points**: play only part of a file, for example from 02:00 to 04:00. The item's length
+  becomes out minus in (you can still shorten the slot in Edit). The picture starts exactly at the in
+  point, also after an OBS restart (it lands where the clock says, in point plus time into the slot).
+  The item stops at its slot end or its out point, whichever comes first, then the filler plays until the
+  next item. Copy day and Copy time range carry the in and out points. The Source column shows
+  `[0:02:00 to 0:04:00]` for such items.
 - **Add live block**: pick an OBS scene, a start time and a length. At the start OBS switches its
   program to that scene, at the end it returns to the "EVO TV Playout" scene.
-- **Edit / Delete**: Edit changes title, file or scene, day, start time and length. Start times
-  never move by themselves.
+- **Edit / Delete**: Edit changes title, file or scene, day, start time, length, and for files the In
+  and Out points. It shows the file length, a live line "Airs HH:MM:SS to HH:MM:SS" and an orange
+  warning when the item now overlaps another one. Changing In or Out sets the length to out minus in.
+  Start times never move by themselves.
 - **Chain times from here**: select a row. Every later item that day starts when the one before ends.
 - **Copy day**: copy the whole day onto a range of days, with weekday ticks. Replace empties the
   target days first, Add keeps what is there.
@@ -59,6 +70,10 @@ scene on its own in that state. To play a file by hand, use your own source.
 A player that is made visible must actually play: if it is still stopped 0.6 s after a take, the
 plugin starts it (log line "starting it (kick n)", at most 3 per take) and seeks again. This covers
 OBS not restarting a source whose scene was already active.
+
+The next file with an in point is opened and held on the in point 3.5 s before it airs (and 0.9 s
+before a cut back from a live scene for any file), so the take shows the in point from its first frame.
+The log line `preroll at in point time=... in=...` shows where it was held (within 150 ms).
 
 Crash recovery: Automation stays on in the settings. After an OBS restart, or after switching
 Automation off and on, the item that should be on air starts again at the right point in its file

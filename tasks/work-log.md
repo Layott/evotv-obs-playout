@@ -7,6 +7,7 @@ What has been built, when it was asked, and where the ask came from (owner rule,
 | Survey of existing OBS scheduling plugins | 7 December 2026 | owner, in session (inbox #3) | 7 December 2026, in session | `tasks/todo.md` status log |
 | EVO TV Playout OBS plugin (rundown, engine, dock, dialogs, now-airing, DPAPI secret) | 7 December 2026 | owner, in session (inbox #1 and #2), via the team lead's brief | 7 December 2026, branch feature/obs-playout-plugin | `src/`, `tests/`, `tools/`, `README.md`, `docs/screenshots/` |
 | Review, fixes and hand walk of the plugin (rundown load safety, automation-off start, collection change, stopped player kick, on-air re-report, dock hand walk, HANDOVER.md) | 7 December 2026 | team lead's brief in session, relaying the owner | 7 December 2026, branch feature/obs-playout-plugin | `src/`, `tests/`, `docs/HANDOVER.md`, `docs/screenshots/05` to `21`, `GATES.md` |
+| In and out points per file item, live air-time preview in Add files and Edit | 7 December 2026 | owner, in session (inbox #4), via the team lead's message | 7 December 2026, branch feature/obs-playout-plugin | `src/rundown.*`, `src/playout-engine.*`, `src/dialogs.*`, `src/playout-dock.*`, `tests/rundown-tests.cpp`, `docs/screenshots/22` to `26` |
 
 ## Tools installed for this work
 

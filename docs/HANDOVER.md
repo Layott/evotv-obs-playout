@@ -71,6 +71,39 @@ logged, midnight crossing (times are absolute UTC ms; a day lists items by start
 while on air (key change retakes, deletion drops to filler), file missing at take time (filler, warning
 logged, "File missing" in the dock).
 
+## In and out points (7 December 2026)
+
+- `Item` has `inPointMs`, `outPointMs` (0 = to the end), `fileLengthMs`. The slot (`durationMs`) defaults
+  to out minus in. `playLenMs()`, `airEndMs()` (slot end or out point, whichever first) and
+  `filePositionAt(ms)` (in point plus time into the slot) live on `Item` and are the only place that
+  maths exists: the engine, the dock and the dialogs all call them. `onAirAt` and the boundaries use
+  `airEndMs()`, so an out point earlier than the slot end gives filler until the next boundary.
+- File version 2 (`"version": 2`); version 1 files load with in 0 and out 0; a newer version is refused
+  (the file is kept, see the corrupt rundown handling).
+- Engine: seeks to `filePositionAt(now)`. A paused seek is ignored by OBS, so the preroll seeks while
+  playing and pauses when the time reaches the in point (log "preroll at in point"). 3.5 s ahead for an
+  in point (0.9 s ahead for a cut back from a live scene). If the preroll misses, the take seeks as
+  before (the old resume path, within about 0.3 s).
+- Dialogs: `AddFilesDialog` returns `FileEntry` rows (path, file length, in, out) and the dock builds the
+  items from them (no nested event loop any more); `ItemDialog` has In, Out, "Airs ... to ..." and an
+  overlap warning. Rows recompute on every change.
+
+## Notes for the queued asks (inbox 5 to 7)
+
+- Copy week, copy month, repeat until: build on `Rundown::copyRange` (it copies whole `Item`s, so in and
+  out points, titles and scenes carry; day shifts use wall clock so DST is safe). A week is seven
+  `copyDay` calls with a day shift; add a `repeatUntil` loop above it. `emitDays` batches the change signal.
+- Calendar view: `PlayoutDock::rebuild` only needs `Rundown::itemsOnDay`; add a second widget (tab or
+  stacked) that calls `itemsOnDay` per day cell and listens to `Rundown::changed(days)`. A
+  `itemsInRange(from, to)` helper would be the one addition. `onAirAt` and `overlappingIds` scan all
+  items (fine for thousands; index by day if a year is planned).
+- Things that could block: `Rundown::prune` drops items that ended more than 60 days ago on start (fine
+  for planning ahead, check before offering history); the dock is one `QWidget` created in
+  `plugin-main.cpp::makeDock`, so a tabbed layout means changing that class; "start streaming after a
+  crash" needs `obs_frontend_streaming_start()` after `FINISHED_LOADING` plus a stored "was streaming"
+  flag in `settings.json`, and OBS at Windows sign-in is an installer or Task Scheduler job outside the
+  plugin.
+
 ## Known limits
 
 - OBS 32 load is untested (built against 31.1.1 so it should load; only 33.0.3 was run).
