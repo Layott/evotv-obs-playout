@@ -1,4 +1,4 @@
-# EVO TV Playout plugin: handover (7 December 2026)
+# EVO TV Playout plugin: handover (8 December 2026)
 
 ## What it does
 
@@ -13,7 +13,7 @@ Model ownership: `Rundown` (src/rundown.*) owns the schedule. Dock, dialogs and 
 
 ## Branch and state
 
-Branch `feature/obs-playout-plugin`, local only, no remote. Nothing is on `main` or `dev`. The
+Branch `feature/obs-playout-plugin`, remote `origin` (private Layott/evotv-obs-playout), PR #1 to dev. Nothing is merged. The
 backend copy of the rundown for the TV guide (G16) is not built (ABANDON in GATES.md).
 
 ## Build
@@ -88,35 +88,52 @@ logged, "File missing" in the dock).
   items from them (no nested event loop any more); `ItemDialog` has In, Out, "Airs ... to ..." and an
   overlap warning. Rows recompute on every change.
 
-## Notes for the queued asks (inbox 5 to 7)
+## Recovery, planning, calendar, clock, Studio Mode (8 December 2026)
 
-- Copy week, copy month, repeat until: build on `Rundown::copyRange` (it copies whole `Item`s, so in and
-  out points, titles and scenes carry; day shifts use wall clock so DST is safe). A week is seven
-  `copyDay` calls with a day shift; add a `repeatUntil` loop above it. `emitDays` batches the change signal.
-- Calendar view: `PlayoutDock::rebuild` only needs `Rundown::itemsOnDay`; add a second widget (tab or
-  stacked) that calls `itemsOnDay` per day cell and listens to `Rundown::changed(days)`. A
-  `itemsInRange(from, to)` helper would be the one addition. `onAirAt` and `overlappingIds` scan all
-  items (fine for thousands; index by day if a year is planned).
-- Things that could block: `Rundown::prune` drops items that ended more than 60 days ago on start (fine
-  for planning ahead, check before offering history); the dock is one `QWidget` created in
-  `plugin-main.cpp::makeDock`, so a tabbed layout means changing that class; "start streaming after a
-  crash" needs `obs_frontend_streaming_start()` after `FINISHED_LOADING` plus a stored "was streaming"
-  flag in `settings.json`, and OBS at Windows sign-in is an installer or Task Scheduler job outside the
-  plugin.
+| Area | Where | Notes |
+|---|---|---|
+| Copy week, Copy month, Repeat until | `Rundown::copyWeek`, `copyMonth`, `repeatDates`, `weekTargets`, `monthTargets`, `mapMonth`; `CopyWeekDialog`, `CopyMonthDialog`, `CopyDialog` | Everything goes through one private `Plan` (clear, shift, commit) so a batch emits ONE `changed`. Month Replace empties the whole target month. Skipped days with items are returned in `CopyReport.skipped` and listed in the dialog and after the copy. |
+| Calendar | `src/calendar-view.*`, `Rundown::itemsInRange`, `Rundown::summarize`, `Settings::gapMinutes` | Custom painted cells, palette colours, no lines. Week = one row per day, month = 5 or 6 rows. Files are re-checked every 5 s. |
+| Recovery | `src/plugin-main.cpp` (`recoverStreamingTick`, STREAMING_STARTED/STOPPED/EXIT handlers), `Settings::wasStreaming`, `restartAfterCrash`, `startWithWindows` | `wasStreaming` is saved on STREAMING_STARTED and cleared on a clean STOPPED (not while recovering) and on EXIT. At load it is copied to `endedWhileStreaming`. |
+| Startup shortcut | `src/startup.*` | IShellLink in the per-user Startup folder. `EVOTV_STARTUP_DIR` and `EVOTV_STARTUP_DRYRUN=1` redirect it for tests. When the setting is off the plugin only removes its own named .lnk if it exists. |
+| Clock check | `src/clock-check.*` | HEAD to the API base, Date header, offset measured at the middle of the round trip against the middle of the header second, ignores replies slower than 3 s. |
+| Studio Mode | `PlayoutEngine::refreshProgramCopy`, `keepPreviewOffPlayout`, `switchProgramScene` | See README "Known limits". Source evidence: `.deps/obs-studio-31.1.1/frontend/widgets/OBSBasic_Transitions.cpp` lines 272 to 290 (`sceneDuplicationMode` makes `obs_scene_duplicate(..., OBS_SCENE_DUP_PRIVATE_REFS)`). |
+
+Wrong turns, kept so nobody repeats them:
+
+- First Studio Mode idea was "take the program directly with `obs_frontend_set_current_scene`". Not enough:
+  the cold start stayed black, because the copy is taken at the transition and the layer was shown later.
+  Reordering alone would still leave the second file invisible (copy frozen). The working fix re-sends the
+  scene after each layer change.
+- Searching the main window for the "Duplicate Scene" QAction found nothing: OBS builds that menu when
+  the Transition button's menu opens, and the setting is read into a member once at start. A plugin cannot
+  switch it at run time.
+- A test run started right after killing the previous OBS read a stale rundown: the old OBS writes the
+  rundown when it exits. Wait for the exit before writing a new rundown.
+- `windows-mcp` is shared: it answered USER_CONTROL and CONTROL_PREEMPTED while the owner or another agent
+  held the desktop, and a screenshot taken then showed other windows. Always `App switch` to OBS and check
+  the answer before a screenshot, region only; `ControlStatus release=true` then retry got control back.
+- The `unit` check names, the `resume` check now reads the newest OBS log only (it used to read all of
+  them, so one old failing run made it fail forever); `nowairing` ignores the HEAD clock-check requests.
+
+Proof tools: `tools/recovery-test.mjs stop|crash`, `tools/small-tests.mjs clock|startup`,
+`tools/studio-test.mjs`, `tools/seed-calendar.mjs` + `tools/ui-launch.mjs`. They use obs-websocket of the
+portable OBS (port 4455, no password, enabled in the portable config only).
+
+Not proven: the Startup shortcut was never written to the real Startup folder; the clock check was only run
+against local servers; Studio Mode with Duplicate Scene switched off by the operator, the T-bar, and
+switching Studio Mode on while Automation runs; Copy month applied through the UI (previewed only; unit
+tested); Previous and Next in the calendar in its final layout; OBS 32; a real power cut.
 
 ## Known limits
 
 - OBS 32 load is untested (built against 31.1.1 so it should load; only 33.0.3 was run).
-- Studio Mode: live switch and cut back work (screenshots 19 to 21). With the playout scene selected in
-  the Scenes list in Studio Mode, OBS holds a preview copy; Transition then shows a stale picture and
-  an off/on of Automation showed a black program once. See README "Known limits". Leave Studio Mode off
-  on the streaming PC unless the playout scene is kept out of the preview.
+- Studio Mode: fixed, see the section above and README. With a Fade transition the program fades playout to playout at every take; use Cut.
 - Drag and drop from Explorer was not driven (needs a real Explorer window); the drop handler is plain
   Qt and the same add-files path is walked via the dialog.
 - At OBS exit the collection may already be saved before the plugin hides its layers; start() and
   `quiesce()` hide them again at the next start.
 - The backend copy of the rundown for the TV guide (G16) is not built.
-- No `main`/`dev` exist for this repo; the branch is local.
 
 ## Files to know
 

@@ -20,8 +20,10 @@ loads on OBS 32 and 33.
 - Top strip: what is on air (title, times, time left), what is next, and the Automation button.
 - Day bar: previous day, date picker, next day, Today. The line under it names the time zone used,
   the PC's own zone. All times are in that zone.
+- Three tabs: **Day list** (the table below), **Week** and **Month** (the calendar, see "Calendar").
 - Table: Start, End, Length, Title, Source, State. States are Aired, On air, Next, File missing,
   Overlaps, Set length. Double-click a row to edit it.
+- Orange warning line under the strip when the PC clock is wrong, see "PC clock check".
 
 ## Building the schedule
 
@@ -51,10 +53,45 @@ loads on OBS 32 and 33.
   time" moves the range start (the "from" time) to that time, so every copied item shifts by the same
   amount (range 08:00 to 14:00 moved to 20:00 shifts everything by 12 hours). Replace removes only the
   target items that start inside the target window. A range can run past midnight (20:00 to 02:00).
+- **Repeat until** (in Copy day and Copy time range): choose "Repeat: every N days after this one,
+  until a date" instead of picking days. 7 means the same weekday every week. The dialog says how many
+  days it will write, first and last. The most one copy writes is 400 days.
+- **Copy week**: pick the day a 7 day block starts on (any weekday), then "onto the following N
+  weeks" or "every week until a date". Replace empties the 7 days of every target week first, Add keeps
+  what is there. The dialog counts the items in the block, the items it will write and the items Replace
+  will remove. Times of day are kept, also across a clock change.
+- **Copy month**: pick a month and how many following months to fill. Two ways to line the days up,
+  explained in the dialog: **Same dates** (the 5th goes onto the 5th; a 29th, 30th or 31st that the
+  target month does not have is skipped) and **Same weekdays** (the 2nd Tuesday goes onto the 2nd Tuesday;
+  a 5th Monday, Tuesday and so on that the target month does not have is skipped). Skipped days that
+  held items are listed in the dialog before you press OK and again after. Replace empties each whole
+  target month first, Add keeps what is there.
 - **Clear day**: removes every item on the shown day, after asking.
+
+All the copies write in one step, so the dock and the calendar redraw once.
 
 A file longer than its slot is cut at the slot end. A file shorter than its slot is followed by the
 filler. If two items overlap, the later start wins at its start and both rows say "Overlaps".
+
+## Calendar
+
+The **Week** and **Month** tabs show the schedule at a glance. Every day is a filled cell (no grid
+lines): the day number, how many items start that day, the first start and the last end, and
+warnings in orange or red: a gap of at least the threshold between one item ending and the next
+starting ("gap 1h00"), items that overlap, an item with no length, and files that are missing. In the
+month a cell that is too small for the words shows a flat dot instead (orange for gap, overlap or no
+length, red for a missing file); hover a cell for the full sentence. Today is the solid blue cell, the
+day open in the day list is tinted. **Click a day to open it in the day list.** Previous, Next and
+Today move by a month or a week. "Warn about gaps of at least N min" (default 5) is saved in the
+settings. The week view lists the items of each day. Weeks start on Monday.
+
+## PC clock check
+
+Timing follows the PC clock and time zone. Every 30 minutes and at start the plugin sends a HEAD
+request to the EVO TV address and compares the HTTP `Date` header with the PC clock (allowing for the
+round trip and the header's whole seconds). If the PC is more than 2 seconds off, the dock shows
+"PC clock is N s off. Turn on Set time automatically in Windows." The plugin never changes the system
+clock. With no EVO TV address set it skips the check without saying anything.
 
 ## Automation
 
@@ -75,9 +112,31 @@ The next file with an in point is opened and held on the in point 3.5 s before i
 before a cut back from a live scene for any file), so the take shows the in point from its first frame.
 The log line `preroll at in point time=... in=...` shows where it was held (within 150 ms).
 
-Crash recovery: Automation stays on in the settings. After an OBS restart, or after switching
-Automation off and on, the item that should be on air starts again at the right point in its file
-(measured within about 0.3 s in the test, always under 1 s).
+## Recovery after a stop or a crash
+
+The program always follows the wall clock. Automation stays on in the settings. If the stream goes off
+at 2:05 and you come back and start it at 2:07, the program is where the schedule says 2:07 is, not
+where it stopped. After an OBS restart, or after switching Automation off and on, the item that should
+be on air starts again at the right point in its file (measured within about 0.3 s, always under 1 s).
+
+Two settings (Settings dialog, "Recovery"):
+
+- **Start streaming again after a crash or power cut** (on by default). The plugin remembers that OBS
+  was streaming (set when streaming starts, cleared by a clean Stop Streaming or a clean exit). If OBS
+  is started and that mark is still set, the last session ended without a clean stop, so once
+  Automation has put the right item on air the plugin starts streaming by itself (about 2 seconds
+  later). If the network is not up yet it tries again every 15 seconds for about 5 minutes. It does
+  nothing if Automation is off. Log lines: `the last session ended while streaming`, `restarting the
+  stream after an unclean stop`.
+- **Open OBS when Windows starts** (off by default). Puts a shortcut in your own Startup folder
+  (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\EVO TV Playout (OBS).lnk`), no admin
+  rights, no registry, no scheduled task. It points at the OBS that loaded the plugin and starts it in
+  OBS's own folder with `--disable-shutdown-check` (so a crash does not leave a "safe mode?" question
+  waiting for nobody) and, when the box above is ticked, `--startstreaming` (so the channel also comes
+  back after a clean Windows restart). Switching the box off removes that shortcut. Environment variables
+  for testing: `EVOTV_STARTUP_DIR` writes the shortcut to another folder, `EVOTV_STARTUP_DRYRUN=1` only
+  writes the description to the log.
+
 
 ## Settings
 
@@ -99,25 +158,39 @@ Files live in `%APPDATA%\obs-studio\plugin_config\evotv-playout\`: `rundown.json
 ## Log lines
 
 `[evotv-playout] take item=... reason=boundary scheduled=... actual=... late=...ms`, `take filler ...`,
-`live switch`, `live return`, `resume item=... diff=...`, `now-airing status=...`.
+`live switch`, `live return`, `resume item=... diff=...`, `now-airing status=...`, `streaming started at <ms>`,
+`streaming stopped at <ms>`, `clock check offset=... ms`, `wrote startup shortcut ...`,
+`studio mode: moved the preview off the playout scene ...`.
 
 ## Build and test
 
 CMake is not on PATH here; use the one in Visual Studio Build Tools. Tests: `ctest` or
 `node tools/check.mjs unit`. Live proof on a portable OBS: `node tools/make-test-clips.mjs`,
 `node tools/prepare-live-test.mjs`, `node tools/live-test.mjs main`, then `node tools/check.mjs takes black live resume nowairing`.
+Newer proofs: `node tools/recovery-test.mjs stop` and `crash` (then `check.mjs recovery-stop recovery-crash`),
+`node tools/small-tests.mjs clock` and `startup` (then `check.mjs clock startup`), `node tools/studio-test.mjs`
+(then `check.mjs studio`), `node tools/seed-calendar.mjs` and `node tools/ui-launch.mjs` for a hand walk.
+The recovery and Studio Mode tests press Start and Stop streaming through obs-websocket of the portable
+OBS only (switched on in its own config, port 4455).
 
 ## Known limits
 
 - The cut back from a live scene is held on the first frame of the next file by a short pre-roll.
 - A manual scene switch by the operator is respected: a file stopped early is taken again at the right point.
-- Studio Mode: a live block switches the program with preview then transition, and the cut back
-  works (walked in portable OBS 33.0.3, see docs/screenshots 19 to 21). OBS keeps a copy of the
-  selected scene as the preview in Studio Mode. Do not select the "EVO TV Playout" scene in the
-  Scenes list while Studio Mode is on, and never press Transition with it in the preview: that
-  copy is not the scene the plugin drives and shows a stale picture. Switching Automation off and
-  on while that scene was selected in Studio Mode showed a black program in the test; the stopped
-  player kick above fixed the stopped player, the program view of the copy was not investigated
-  further. Safest: leave Studio Mode off on the streaming PC, or keep the playout scene out of the
-  preview.
+- Studio Mode: fixed on 8 December 2026 (it used to show a stale or black program). The cause is OBS's
+  own "Duplicate Scene" option (on by default): in Studio Mode every transition puts a private copy of
+  the scene on program, and the copy keeps the layer visibility it had at that moment, so layers shown
+  later by the plugin never reached the picture (a cold start was black for the whole first item, and a
+  second file kept showing the first). Now, after every layer change the plugin sends the playout scene to
+  program again so that OBS takes a fresh copy, and while Automation is on it moves the preview off the
+  playout scene whenever someone selects it there (log line `studio mode: moved the preview off the
+  playout scene`). Proven in portable OBS 33.0.3 (docs/screenshots 39 to 43, `tools/studio-test.mjs`).
+  Consequences: with a Fade transition the program fades from the playout scene to itself at every
+  take, so use Cut; you cannot keep the playout scene in the preview while Automation is on. Not tested:
+  Studio Mode with "Duplicate Scene" switched off by the operator (the extra transition does nothing in
+  that case, it is a no-op), the T-bar, and turning Studio Mode on while Automation is already running.
+- Timing check of the PC clock needs the EVO TV address to answer a HEAD request with a Date header
+  (any web server does). Behind a proxy that strips Date it stays silent.
+- "Open OBS when Windows starts" was proven by writing the shortcut to a temp folder and reading it
+  back (and by a dry run); the real Startup folder was never written on the test PC.
 - Drag and drop from Explorer was not driven by the test harness (needs a real Explorer window).

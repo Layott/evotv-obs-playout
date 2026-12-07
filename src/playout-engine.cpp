@@ -11,6 +11,7 @@
 #include <obs-module.h>
 #include <obs.hpp>
 
+
 static const char *kScene = "EVO TV Playout";
 static const char *kLayerNames[3] = {"EVO TV Filler", "EVO TV Player A", "EVO TV Player B"};
 
@@ -240,6 +241,7 @@ bool PlayoutEngine::bringOnAir(Layer in, int handoverMs)
 		});
 	}
 	m_onLayer = in;
+	refreshProgramCopy();
 	return true;
 }
 
@@ -254,12 +256,79 @@ void PlayoutEngine::switchProgramScene(const QString &name)
 	OBSSourceAutoRelease current = obs_frontend_get_current_scene();
 	if (current && target == current)
 		return;
-	if (obs_frontend_preview_program_mode_active()) {
-		obs_frontend_set_current_preview_scene(target);
-		obs_frontend_preview_program_trigger_transition();
-	} else {
+	// A program change in both modes. In Studio Mode it runs the current transition to the scene and
+	// leaves the preview alone (going through the preview and Transition left our scene selected in
+	// the preview, which showed the stale picture).
+	obs_frontend_set_current_scene(target);
+	keepPreviewOffPlayout();
+	refreshProgramCopy();
+}
+
+// Studio Mode with OBS's "Duplicate Scene" (on by default): every transition puts a private copy of
+// the scene on program, and a copy keeps the item visibility it had at that moment. Layers shown or
+// hidden afterwards never reach the picture, so a cold start came out black and the second item of
+// a run kept showing the first. After a layer change, send the scene to program again so that OBS
+// takes a fresh copy (again a little later, in case a transition was still running). With the option
+// off, or outside Studio Mode, this does nothing.
+void PlayoutEngine::refreshProgramCopy()
+{
+	if (m_down || m_suspended || !obs_frontend_preview_program_mode_active())
+		return;
+	auto once = [this]() {
+		if (m_down || m_suspended || !m_on || m_programIsElsewhere || !obs_frontend_preview_program_mode_active())
+			return;
+		OBSSourceAutoRelease target = obs_get_source_by_name(kScene);
+		OBSSourceAutoRelease cur = obs_frontend_get_current_scene();
+		if (!target || !cur || QString::fromUtf8(obs_source_get_name(cur)) != kScene)
+			return;
 		obs_frontend_set_current_scene(target);
+		keepPreviewOffPlayout();
+	};
+	QTimer::singleShot(0, this, once);
+	QTimer::singleShot(650, this, once);
+}
+
+// In Studio Mode a scene that is selected in the preview while it is also on program (or while a
+// live scene is on program) is shown from a private copy whose layers are not the ones this plugin
+// drives, so Transition showed a stale or black picture. While automation is on, move the preview
+// to another scene whenever the playout scene lands there. Nothing is done in normal mode.
+void PlayoutEngine::keepPreviewOffPlayout()
+{
+	if (!m_on || m_suspended || m_down || !obs_frontend_preview_program_mode_active())
+		return;
+	OBSSourceAutoRelease prev = obs_frontend_get_current_preview_scene();
+	if (!prev || QString::fromUtf8(obs_source_get_name(prev)) != kScene)
+		return;
+	// Park the preview on the scene of the next live item (within a day) if it exists, else the first other scene.
+	QString park;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (const Item &it : m_rd->itemsInRange(now, now + qint64(24) * 3600 * 1000)) {
+		if (it.kind != Item::Live)
+			continue;
+		OBSSourceAutoRelease live = obs_get_source_by_name(it.scene.toUtf8().constData());
+		if (live) {
+			park = it.scene;
+			break;
+		}
 	}
+	if (park.isEmpty()) {
+		obs_frontend_source_list list = {};
+		obs_frontend_get_scenes(&list);
+		for (size_t i = 0; i < list.sources.num && park.isEmpty(); ++i) {
+			const QString n = QString::fromUtf8(obs_source_get_name(list.sources.array[i]));
+			if (n != kScene)
+				park = n;
+		}
+		obs_frontend_source_list_free(&list);
+	}
+	if (park.isEmpty())
+		return;
+	OBSSourceAutoRelease target = obs_get_source_by_name(park.toUtf8().constData());
+	if (!target)
+		return;
+	obs_frontend_set_current_preview_scene(target);
+	QByteArray h;
+	blog(LOG_INFO, "[evotv-playout] studio mode: moved the preview off the playout scene to \"%s\"", u8(park, h));
 }
 
 void PlayoutEngine::returnToPlayoutScene()
@@ -456,6 +525,7 @@ void PlayoutEngine::tick()
 			}
 		}
 	}
+	keepPreviewOffPlayout(); // Studio Mode only: cheap when it is off
 	ensurePlaying(now);
 	checkSeek(now);
 	preload(now);

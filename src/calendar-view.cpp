@@ -93,6 +93,8 @@ QString CalendarGrid::tooltipFor(const CalendarCell &c) const
 		l << QString("%1 file(s) missing").arg(c.missingFiles);
 	if (c.sum.unsetLength)
 		l << QString("%1 item(s) with no length").arg(c.sum.unsetLength);
+	for (const QString &it : c.itemLines)
+		l << it;
 	l << "Click to open this day";
 	return l.join("\n");
 }
@@ -215,8 +217,18 @@ void CalendarGrid::paintEvent(QPaintEvent *)
 				if (c.missingFiles)
 					seg(QString("   %1 file(s) missing").arg(c.missingFiles), today ? hiText : kBad);
 				p.setPen(sub);
-				QRect itemsR(body.left(), y + fm.height() + 2, body.width(), body.bottom() - (y + fm.height() + 2) + 1);
-				p.drawText(itemsR, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, c.itemLines.join("    "));
+				// Only whole lines: the rectangle is a multiple of the line height, so no half cut line shows.
+				const int top = y + fm.height() + 2;
+				const int lines = std::max(0, (body.bottom() - top + 1) / fm.height());
+				if (lines >= 1) {
+					const QString all = c.itemLines.join("    ");
+					QRect itemsR(body.left(), top, body.width(), lines * fm.height());
+					p.setClipRect(itemsR);
+					if (lines == 1)
+						p.drawText(itemsR, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(all, Qt::ElideRight, body.width()));
+					else
+						p.drawText(itemsR, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, all);
+				}
 			}
 			p.setClipping(false);
 			continue;

@@ -185,6 +185,10 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 			g->recoverTimer->start(2000); // let the first take settle, then start streaming
 		}
 		break;
+	case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
+		g->engine->keepPreviewOffPlayout();
+		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
 		g->engine->suspend();
 		break;

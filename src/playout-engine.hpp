@@ -30,6 +30,8 @@ public:
 	void shutdown(); // module unload: stop timers, leave OBS clean
 	void suspend();  // scene collection is changing: stop touching OBS sources
 	void quiesce();  // automation off: make sure our players are hidden and stopped
+	// Studio Mode: while automation is on, the playout scene is never left selected in the preview.
+	void keepPreviewOffPlayout();
 
 	static const char *sceneName();
 
@@ -53,6 +55,7 @@ private:
 	void preload(qint64 now);
 	void armTimer(qint64 now);
 	void returnToPlayoutScene();
+	void refreshProgramCopy();
 	void switchProgramScene(const QString &name);
 	void reportFiller(qint64 now);
 	bool ensureScene();

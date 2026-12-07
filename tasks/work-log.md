@@ -8,6 +8,7 @@ What has been built, when it was asked, and where the ask came from (owner rule,
 | EVO TV Playout OBS plugin (rundown, engine, dock, dialogs, now-airing, DPAPI secret) | 7 December 2026 | owner, in session (inbox #1 and #2), via the team lead's brief | 7 December 2026, branch feature/obs-playout-plugin | `src/`, `tests/`, `tools/`, `README.md`, `docs/screenshots/` |
 | Review, fixes and hand walk of the plugin (rundown load safety, automation-off start, collection change, stopped player kick, on-air re-report, dock hand walk, HANDOVER.md) | 7 December 2026 | team lead's brief in session, relaying the owner | 7 December 2026, branch feature/obs-playout-plugin | `src/`, `tests/`, `docs/HANDOVER.md`, `docs/screenshots/05` to `21`, `GATES.md` |
 | In and out points per file item, live air-time preview in Add files and Edit | 7 December 2026 | owner, in session (inbox #4), via the team lead's message | 7 December 2026, branch feature/obs-playout-plugin | `src/rundown.*`, `src/playout-engine.*`, `src/dialogs.*`, `src/playout-dock.*`, `tests/rundown-tests.cpp`, `docs/screenshots/22` to `26` |
+| Recovery (restart streaming after a crash, Startup shortcut), plan ahead (Copy week, Copy month, Repeat until), calendar views, PC clock check, Studio Mode fix | 7 December 2026 | owner, in session (inbox #5 to #8) and the Studio Mode limit in docs/HANDOVER.md, via the team lead's brief | 8 December 2026, branch feature/obs-playout-plugin | `src/rundown.*`, `src/calendar-view.*`, `src/clock-check.*`, `src/startup.*`, `src/dialogs.*`, `src/playout-dock.*`, `src/playout-engine.*`, `src/plugin-main.cpp`, `tests/rundown-tests.cpp`, `tools/recovery-test.mjs`, `tools/studio-test.mjs`, `tools/small-tests.mjs`, `docs/screenshots/27` to `47` |
 
 ## Tools installed for this work
 
@@ -27,4 +28,5 @@ What has been built, when it was asked, and where the ask came from (owner rule,
 
 | Piece | Why |
 |---|---|
-| `_test/` (clips, 148 MB long-testsrc.mp4, recordings, logs-before-fix) | test artefacts, ignored by git |
+| `_test/` (clips, 148 MB long-testsrc.mp4, 56 MB clip-h-timecode-long.mp4, recordings, logs-before-fix) | test artefacts, ignored by git |
+| obs-websocket switched on in the PORTABLE OBS config (`_tools/obs-33.0.3-portable/config/obs-studio/plugin_config/obs-websocket`, no password, port 4455) | lets the recovery and Studio Mode tests press Start and Stop streaming; never in a real OBS profile |

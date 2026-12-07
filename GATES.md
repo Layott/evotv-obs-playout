@@ -16,7 +16,7 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
 - [x] G3: Rundown unit tests pass (copy day, copy range, chain, overlaps, itemAt, JSON round trip, time zone)
   CHECK: node tools/check.mjs unit
   EXPECT: /OK unit \d+ passed, 0 failed/
-  EVIDENCE: OK unit 218 passed, 0 failed (7 new for corrupt or invalid rundown files, 26 new for in and out points)
+  EVIDENCE: OK unit 518 passed, 0 failed (was 218; 300 new for week, month, repeat until, summaries in three zones and DST)
 
 - [x] G4: No em or en dash anywhere in the repo's own files
   CHECK: node tools/check.mjs dashes
@@ -82,5 +82,40 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
 
 - [x] G18: Add files shows a live air-time preview (file length, editable In and Out, plays, "Airs HH:MM:SS to HH:MM:SS" chained from the chosen start) and Edit shows In and Out, a live Airs line and an overlap warning
   EVIDENCE: Walked in portable OBS 33.0.3 with windows-mcp: two files picked through the native picker, rows show 0:05:00 and 0:00:40 chained from 10:00:30 after the selected row (docs/screenshots/23-add-files-preview.png); In 00:02:00 and Out 00:04:00 on row 1 instantly changed it to Plays 0:02:00, Airs 10:00:30 to 10:02:30 and moved row 2 to 10:02:30 to 10:03:10 (24); dock after OK shows the Source column "[0:02:00 to 0:04:00]" and Overlaps on the later rows (25); Edit shows File length, In, Out, "Airs 10:00:30 to 10:02:30 (GMT+1)", and moving Out to 00:05:00 set the length to 00:03:00, Airs to 10:03:30 and showed the orange warning "Overlaps clip-e-purple (10:02:30 to 10:03:10)" (26). rundown.json afterwards is version 2 with inPointMs 120000, outPointMs 240000, fileLengthMs 300000
+
+- [x] G19: Plan ahead: Copy week, Copy month (same dates, same weekdays, skipped days listed), Repeat until on Copy day and Copy time range, one change signal per batch, DST and month ends
+  CHECK: node tools/check.mjs planning
+  EXPECT: /OK planning/
+  EVIDENCE: OK planning week, month, repeat until, DST and month ends in 3 zones (unit 518 passed, 0 failed: Africa/Lagos, UTC, America/New_York plus a DST group for the 14 March and 7 November 2027 changes, 2027 February without a 29th to 31st, leap year 2028, 5th weekday skipped, Replace window limits, one `changed` signal per batch). Dialogs walked in portable OBS 33.0.3: docs/screenshots 30 (Copy week), 31 and 32 (Copy month, same dates and same weekdays, skipped days listed), 33 (Copy day, Repeat until)
+
+- [x] G20: Calendar: Month and Week tabs, item count, first start and last end, gaps over a threshold, overlap and missing-file warnings, click a day opens it in the day list, previous and next, today by fill, no grid lines
+  CHECK: node tools/check.mjs unit ui-rules
+  EXPECT: /OK unit \d+ passed, 0 failed/
+  EVIDENCE: unit tests cover itemsInRange and summarize (gaps, threshold "at least", overlap, no length, half open range). Walked by hand in portable OBS 33.0.3 on 8 December: docs/screenshots 44 (month: item count, first start to last end, orange dots for gaps and overlap, red dot for the missing file on the 11th, today as a solid filled cell, no lines), 47 (week: one row per day with count, times, "2 gap(s), longest 5h30", "overlap", "1 file(s) missing", "Nothing scheduled"), 46 (clicking the 11th in the week opens it in the day list, which shows "File missing"). Screenshots 28 and 29 are the first, narrower layout. Previous and Next month or week and the gap threshold box were not pressed in the final layout (they are plain buttons wired to the same refresh)
+
+- [x] G21: Recovery, a stream stopped for 2 minutes mid item and started again: the program kept following the clock
+  CHECK: node tools/check.mjs recovery-stop
+  EXPECT: /OK recovery stop/
+  EVIDENCE: OK recovery stop program was at 60.8 s, came back at 184.2 s (clock 184.8 s, off -0.63 s), jumped 123.4 s over the outage. Stop and Start streaming pressed through obs-websocket of the portable OBS, program recorded by a local ffmpeg RTMP listener, file position found by matching the recorded frame against the 25 minute timecode clip (PSNR). Frames: docs/screenshots 35 and 36
+
+- [x] G22: Recovery, OBS killed mid item (taskkill /F), started again 2 minutes later WITHOUT --startstreaming: it resumes at the clock and streams by itself
+  CHECK: node tools/check.mjs recovery-crash
+  EXPECT: /OK recovery crash/
+  EVIDENCE: OK recovery crash program was at 60.2 s, came back at 185.8 s (clock 186.2 s, off -0.47 s), jumped 125.6 s over the outage. Log: "the last session ended while streaming (no clean stop)", "restarting the stream after an unclean stop (try 1)", "streaming started", "resume ... diff=124". The negative case was proven by swapping the first frame for the last frame of stream 1: the check fails with "first frame after the outage is at 180.8 s, the clock says 184.8 s". Frames: docs/screenshots 37 and 38
+
+- [x] G23: "Open OBS when Windows starts": per-user Startup shortcut, no admin rights, proven without touching the real Startup folder
+  CHECK: node tools/check.mjs startup
+  EXPECT: /OK startup/
+  EVIDENCE: OK startup: dry run described (target obs64.exe of the portable OBS, arguments "--startstreaming --disable-shutdown-check", working folder its bin4bit), temp write read back from the .lnk bytes, removal works, real Startup folder untouched. Settings dialog walked: docs/screenshots 34. The real Startup folder was never written on this PC
+
+- [x] G24: PC clock check: warns when the PC is more than 2 s off the Date header of the EVO TV address, skips quietly with no address, never sets the clock
+  CHECK: node tools/check.mjs clock
+  EXPECT: /OK clock/
+  EVIDENCE: OK clock: -13 ms not flagged, -7058 ms flagged, empty address skipped quietly, system clock never written. The warning line "PC clock is 7 s off. Turn on Set time automatically in Windows." is in the dock, docs/screenshots 27. Source check proven both ways (a planted SetSystemTime makes it fail)
+
+- [x] G25: Studio Mode: a cold start, a second file on the other player, a live block, the return, a swap of the scene collection and "select the playout scene in the preview" all give the right picture, with no black frames
+  CHECK: node tools/check.mjs studio
+  EXPECT: /OK studio/
+  EVIDENCE: tools/studio-test.mjs 16 of 16 steps passed (preview moved off the playout scene three times, program follows the schedule, pixel colours blue / purple / yellow / blue / blue at the scheduled moments, blackdetect clean after the first 3 s apart from the 0.6 s OBS blanks while swapping a collection). Before the fix, measured on the same schedule with the code of commit 9e2e7f5: black for 46 to 47 s at a cold start and black for 61 s after a Transition with the playout scene in the preview. Frames: docs/screenshots 39 to 43. Root cause and consequences: README "Known limits"
 
 ABANDON: G16 backend copy of the rundown is outside this plugin brief, not started
