@@ -15,6 +15,8 @@
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <obs-module.h>
 
@@ -43,7 +45,7 @@ void DropTable::dropEvent(QDropEvent *e)
 {
 	QStringList files;
 	for (const QUrl &u : e->mimeData()->urls())
-		if (u.isLocalFile())
+		if (u.isLocalFile() && QFileInfo(u.toLocalFile()).isFile())
 			files << u.toLocalFile();
 	if (!files.isEmpty()) {
 		e->acceptProposedAction();
@@ -388,13 +390,17 @@ void PlayoutDock::addFiles(const QStringList &files, qint64 startMs)
 	QEventLoop loop;
 	QApplication::setOverrideCursor(Qt::WaitCursor);
 	for (int i = 0; i < files.size(); ++i) {
-		MediaProbe::probe(files[i], this, [=, &loop](qint64 ms) {
+		QPointer<QEventLoop> lp(&loop);
+		MediaProbe::probe(files[i], this, [=](qint64 ms) {
 			(*durations)[i] = ms;
-			if (--*pending == 0)
-				loop.quit();
+			if (--*pending == 0 && lp)
+				lp->quit();
 		});
 	}
-	loop.exec();
+	// A file the system cannot open must not freeze the dock: give up after 20 s and say "Set length".
+	QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+	if (*pending > 0)
+		loop.exec();
 	QApplication::restoreOverrideCursor();
 	qint64 cursor = startMs;
 	int unreadable = 0;

@@ -353,11 +353,21 @@ bool Rundown::fromJson(const QByteArray &data, QString *error)
 			*error = "Not an EVO TV rundown file";
 		return false;
 	}
+	if (!root["items"].isArray()) {
+		if (error)
+			*error = "The rundown file has no item list";
+		return false;
+	}
 	QList<Item> items;
 	for (const QJsonValue &v : root["items"].toArray()) {
 		const QJsonObject o = v.toObject();
 		Item it;
 		it.id = o["id"].toString();
+		if (!QDateTime::fromString(o["start"].toString(), Qt::ISODateWithMs).isValid()) {
+			if (error)
+				*error = "An item in the rundown file has no valid start time";
+			return false;
+		}
 		it.startMs = fromIso(o["start"].toString());
 		it.durationMs = qint64(o["durationMs"].toDouble());
 		it.kind = o["kind"].toString() == "live" ? Item::Live : Item::File;

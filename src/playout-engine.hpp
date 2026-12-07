@@ -28,6 +28,8 @@ public:
 	void onStreamingStarted();
 	void restart(); // scene collection changed: build the scene again
 	void shutdown(); // module unload: stop timers, leave OBS clean
+	void suspend();  // scene collection is changing: stop touching OBS sources
+	void quiesce();  // automation off: make sure our players are hidden and stopped
 
 	static const char *sceneName();
 
@@ -47,7 +49,7 @@ private:
 	void takeFiller(qint64 now, const QString &reason);
 	void takeLive(const Item &item, qint64 now, const QString &reason);
 	bool bringOnAir(Layer in, int handoverMs);
-	void hideLayer(Layer l);
+	bool hideLayer(Layer l);
 	void preload(qint64 now);
 	void armTimer(qint64 now);
 	void returnToPlayoutScene();
@@ -72,6 +74,10 @@ private:
 
 	bool m_on = false;
 	bool m_startup = false;
+	bool m_suspended = false;
+	bool m_down = false;
+	bool m_hadScene = false;
+	QString m_repSig; // title|subtitle|length last reported for the item on air
 	Mode m_mode = Mode::Off;
 	QString m_key;      // what is on air now (id|start|source) or "gap"
 	QString m_itemId;

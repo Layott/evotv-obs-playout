@@ -7,7 +7,9 @@
 #include <QAction>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QMessageBox>
 #include <QTimer>
 
 #include "now-airing.hpp"
@@ -28,6 +30,8 @@ struct Plugin {
 	QTimer *saveTimer = nullptr;
 	QString rundownPath, settingsPath;
 	bool dockMade = false;
+	bool blockSave = false; // the rundown file could not be read or set aside: never overwrite it
+	QString notice;         // shown to the operator once, when the dock is made
 };
 Plugin *g = nullptr;
 
@@ -43,9 +47,45 @@ void saveRundown()
 {
 	if (!g)
 		return;
+	if (g->blockSave)
+		return;
 	QString err;
 	if (!g->rundown->save(g->rundownPath, &err))
 		blog(LOG_ERROR, "[evotv-playout] could not save the rundown: %s", err.toUtf8().constData());
+}
+
+// Load the rundown without ever losing it. A file that cannot be parsed is moved aside (never
+// overwritten), the last good copy (.bak) is tried, and the operator is told in the dock.
+void loadRundownSafely()
+{
+	QString err;
+	if (g->rundown->load(g->rundownPath, &err)) {
+		g->rundown->prune(QDateTime::currentMSecsSinceEpoch() - qint64(60) * 24 * 3600 * 1000);
+		return;
+	}
+	blog(LOG_ERROR, "[evotv-playout] could not read the rundown: %s", err.toUtf8().constData());
+	const QString aside = g->rundownPath + ".corrupt-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+	const QString gap = QString("\n\n");
+	if (!QFile::rename(g->rundownPath, aside)) {
+		// Cannot set it aside: do not write over it either. Saving is off until OBS restarts.
+		g->blockSave = true;
+		g->notice = "The rundown file could not be read (" + err + ") and could not be moved aside." + gap +
+			    QDir::toNativeSeparators(g->rundownPath) + gap +
+			    "The schedule shown is empty and nothing will be saved until you fix the file and restart OBS.";
+		return;
+	}
+	blog(LOG_WARNING, "[evotv-playout] unreadable rundown kept as %s", aside.toUtf8().constData());
+	QString bakErr;
+	const QString bak = g->rundownPath + ".bak";
+	if (QFile::exists(bak) && g->rundown->load(bak, &bakErr)) {
+		g->rundown->prune(QDateTime::currentMSecsSinceEpoch() - qint64(60) * 24 * 3600 * 1000);
+		g->notice = "The saved schedule could not be read (" + err + ")." + gap +
+			    "The previous copy was loaded instead, so the last few changes may be missing." + gap +
+			    "The unreadable file was kept as: " + QDir::toNativeSeparators(aside);
+		return;
+	}
+	g->notice = "The saved schedule could not be read (" + err + ") and there is no earlier copy." + gap +
+		    "The schedule is empty. The unreadable file was kept as: " + QDir::toNativeSeparators(aside);
 }
 
 void makeDock()
@@ -54,6 +94,11 @@ void makeDock()
 		return;
 	g->dockMade = true;
 	g->dock = new PlayoutDock(g->rundown, &g->settings, g->engine);
+	if (!g->notice.isEmpty()) {
+		const QString msg = g->notice;
+		g->notice.clear();
+		QTimer::singleShot(0, g->dock, [msg] { QMessageBox::warning(g->dock, "EVO TV Playout", msg); });
+	}
 	obs_frontend_add_dock_by_id("evotv-playout", "EVO TV Playout", g->dock);
 	QObject::connect(g->dock, &PlayoutDock::settingsChanged, g->dock, []() {
 		g->settings.save(g->settingsPath);
@@ -72,6 +117,11 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		makeDock();
 		if (g->settings.automation)
 			g->engine->setAutomation(true);
+		else
+			g->engine->quiesce();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
+		g->engine->suspend();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 		g->engine->onStreamingStarted();
@@ -99,10 +149,7 @@ bool obs_module_load(void)
 
 	g->settings.load(g->settingsPath);
 	g->rundown = new Rundown();
-	QString err;
-	if (!g->rundown->load(g->rundownPath, &err))
-		blog(LOG_ERROR, "[evotv-playout] could not read the rundown: %s", err.toUtf8().constData());
-	g->rundown->prune(QDateTime::currentMSecsSinceEpoch() - qint64(60) * 24 * 3600 * 1000);
+	loadRundownSafely();
 
 	g->nowAiring = new NowAiring(&g->settings);
 	g->engine = new PlayoutEngine(g->rundown, &g->settings, g->nowAiring);

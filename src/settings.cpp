@@ -21,7 +21,11 @@ bool Settings::load(const QString &path)
 	QFile f(path);
 	if (!f.open(QIODevice::ReadOnly))
 		return false;
-	const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+	QJsonParseError pe;
+	const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+	if (!doc.isObject())
+		return false; // unreadable settings: keep the defaults, and keep the file until a save
+	const QJsonObject o = doc.object();
 	fillerPath = o["fillerPath"].toString();
 	fillerTitle = o["fillerTitle"].toString("EVO TV");
 	apiBase = o["apiBase"].toString("https://api.evotv.co");

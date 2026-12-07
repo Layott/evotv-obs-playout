@@ -200,6 +200,25 @@ static void testDst()
 	CHECK(r.dayStartMs(after.addDays(1)) - r.dayStartMs(after) == 23 * H);
 }
 
+static void testCorrupt()
+{
+	Rundown r(QTimeZone::utc());
+	QString err;
+	Item it;
+	it.startMs = 1000000;
+	it.durationMs = 60000;
+	it.title = "keep";
+	r.add(it);
+	// Garbage, wrong format, bad item: every one fails and leaves the rundown untouched.
+	CHECK(!r.fromJson("{ not json", &err));
+	CHECK(!r.fromJson("{\"format\":\"other\",\"items\":[]}", &err));
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\"}", &err));
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\",\"items\":[{\"id\":\"x\",\"start\":\"nope\"}]}", &err));
+	CHECK(r.all().size() == 1 && r.all()[0].title == "keep");
+	CHECK(r.fromJson(r.toJson(), &err));
+	CHECK(r.all().size() == 1);
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -207,6 +226,7 @@ int main(int argc, char **argv)
 	testZone(QTimeZone::utc(), "UTC");
 	testZone(QTimeZone("America/New_York"), "America/New_York");
 	testDst();
+	testCorrupt();
 	std::printf("OK unit %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

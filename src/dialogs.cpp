@@ -102,7 +102,18 @@ ItemDialog::ItemDialog(Rundown *rd, const Item &item, bool isNew, QWidget *paren
 	form->addRow("", m_hint);
 
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(bb, &QDialogButtonBox::accepted, this, [this]() {
+		const bool file = m_kind->currentIndex() == 0;
+		if (file && m_path->text().trimmed().isEmpty()) {
+			m_hint->setText("Choose a video file first.");
+			return;
+		}
+		if (!file && m_scene->currentText().isEmpty()) {
+			m_hint->setText("Choose an OBS scene first.");
+			return;
+		}
+		accept();
+	});
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	auto *lay = new QVBoxLayout(this);
 	lay->addLayout(form);

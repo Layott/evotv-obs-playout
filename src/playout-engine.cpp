@@ -51,9 +51,42 @@ PlayoutEngine::~PlayoutEngine() = default;
 
 void PlayoutEngine::shutdown()
 {
+	// Leave our three layers hidden so the saved scene collection never carries a visible player.
+	cancelPreroll();
 	m_housekeeping.stop();
 	m_precise.stop();
+	m_prerollTimer.stop();
+	if (!m_down)
+		for (int i = 0; i < 3; ++i)
+			hideLayer(Layer(i));
+	m_down = true;
 	m_on = false;
+}
+
+// A scene collection is being swapped out: its sources are about to disappear, so stop touching
+// them. restart() (SCENE_COLLECTION_CHANGED) builds the scene again in the new collection.
+void PlayoutEngine::suspend()
+{
+	m_suspended = true;
+	m_housekeeping.stop();
+	m_precise.stop();
+	m_prerollTimer.stop();
+	m_armedFor = -1;
+	m_preroll = Preroll();
+	m_seek.active = false;
+	m_onLayer = LayerNone;
+	m_programIsElsewhere = false;
+}
+
+// With automation off our three players must not show or play: a collection saved with a layer
+// visible would otherwise keep playing it on the next OBS start. Program scene is not touched.
+void PlayoutEngine::quiesce()
+{
+	if (m_on || m_down)
+		return;
+	for (int i = 0; i < 3; ++i)
+		if (hideLayer(Layer(i)))
+			m_hadScene = true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -167,9 +200,9 @@ void PlayoutEngine::applyFiller()
 		setPlayerFile(LayerFiller, m_settings->fillerPath);
 }
 
-void PlayoutEngine::hideLayer(Layer l)
+bool PlayoutEngine::hideLayer(Layer l)
 {
-	withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *item, obs_source_t *src) {
+	return withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *item, obs_source_t *src) {
 		obs_sceneitem_set_visible(item, false);
 		obs_source_media_stop(src);
 	});
@@ -201,7 +234,7 @@ bool PlayoutEngine::bringOnAir(Layer in, int handoverMs)
 		});
 		const int gen = m_gen[out];
 		QTimer::singleShot(handoverMs, this, [this, out, gen]() {
-			if (m_gen[out] == gen && m_onLayer != out)
+			if (!m_down && !m_suspended && m_gen[out] == gen && m_onLayer != out)
 				hideLayer(out);
 		});
 	}
@@ -304,6 +337,7 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 	} else {
 		m_seek.active = false;
 	}
+	m_repSig = item.title + "|" + item.subtitle + "|" + QString::number(item.durationMs);
 	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
 }
 
@@ -325,7 +359,7 @@ void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason
 		});
 		const int gen = m_gen[out];
 		QTimer::singleShot(1500, this, [this, out, gen]() {
-			if (m_gen[out] == gen && m_onLayer != out)
+			if (!m_down && !m_suspended && m_gen[out] == gen && m_onLayer != out)
 				hideLayer(out);
 		});
 	}
@@ -373,7 +407,7 @@ void PlayoutEngine::takeFor(const std::optional<Item> &cur, qint64 now)
 
 void PlayoutEngine::tick()
 {
-	if (!m_on)
+	if (!m_on || m_suspended)
 		return;
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	const auto cur = m_rd->onAirAt(now);
@@ -470,6 +504,8 @@ bool PlayoutEngine::takePreroll(Layer in)
 	});
 	// Our extra "active" hold is released once the scene switch has made it truly active.
 	QTimer::singleShot(1500, this, [this, in]() {
+		if (m_down || m_suspended)
+			return;
 		withLayer(in, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) { obs_source_dec_active(src); });
 	});
 	return true;
@@ -623,6 +659,8 @@ void PlayoutEngine::start()
 		blog(LOG_ERROR, "[evotv-playout] could not create the playout scene");
 		return;
 	}
+	m_suspended = false;
+	m_hadScene = true;
 	for (int i = 0; i < 3; ++i)
 		hideLayer(Layer(i));
 	m_onLayer = LayerNone;
@@ -660,9 +698,13 @@ void PlayoutEngine::stop()
 
 void PlayoutEngine::restart()
 {
-	if (!m_on)
+	m_suspended = false;
+	if (!m_on) {
+		quiesce();
 		return;
+	}
 	stop();
+	m_on = false;
 	start();
 	emit stateChanged();
 }
