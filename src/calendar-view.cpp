@@ -12,6 +12,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QToolTip>
 #include <QVBoxLayout>
 
@@ -38,7 +39,7 @@ static QString span(qint64 ms)
 CalendarGrid::CalendarGrid(Rundown *rd, Mode mode, QWidget *parent) : QWidget(parent), m_rd(rd), m_mode(mode)
 {
 	setMouseTracking(true);
-	setMinimumHeight(mode == Mode::Month ? 240 : 200);
+	setMinimumHeight(mode == Mode::Month ? 240 : 260);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
@@ -51,6 +52,8 @@ void CalendarGrid::setCells(const QList<CalendarCell> &cells, int columns)
 
 int CalendarGrid::headerHeight() const
 {
+	if (m_cols != 7)
+		return 0; // the week is one row per day, no weekday names
 	return fontMetrics().height() + 8;
 }
 
@@ -175,6 +178,50 @@ void CalendarGrid::paintEvent(QPaintEvent *)
 		p.setBrush(fill);
 		p.drawRoundedRect(r, 5, 5);
 
+		if (!month) {
+			// Week: one wide row per day. Left: the date. Right: the summary, warnings, then the items.
+			const int pad = 8;
+			const int leftW = 78;
+			QFont big = font();
+			big.setBold(true);
+			big.setPointSizeF(font().pointSizeF() + 3);
+			p.setFont(big);
+			p.setPen(fg);
+			p.drawText(QRect(r.left() + pad, r.top() + 4, leftW, QFontMetrics(big).height()), Qt::AlignLeft | Qt::AlignVCenter, QString::number(c.date.day()));
+			QFont nameF = font();
+			p.setFont(nameF);
+			p.setPen(sub);
+			p.drawText(QRect(r.left() + pad, r.top() + 4 + QFontMetrics(big).height(), leftW, QFontMetrics(nameF).height()),
+				   Qt::AlignLeft | Qt::AlignVCenter, c.date.toString("ddd d MMM").section(' ', 0, 0) + " " + c.date.toString("MMM"));
+			const QRect body(r.left() + pad + leftW, r.top() + 4, r.width() - leftW - 2 * pad, r.height() - 8);
+			p.setClipRect(body);
+			const QFontMetrics fm(nameF);
+			int x = body.left(), y = body.top();
+			auto seg = [&](const QString &t, const QColor &col) {
+				p.setPen(col);
+				p.drawText(QPoint(x, y + fm.ascent()), t);
+				x += fm.horizontalAdvance(t);
+			};
+			if (c.sum.count == 0) {
+				seg("Nothing scheduled", sub);
+			} else {
+				seg(QString("%1 item(s), %2-%3").arg(c.sum.count).arg(hm(m_rd, c.sum.firstStartMs), hm(m_rd, c.sum.lastEndMs)), fg);
+				if (c.sum.gapCount)
+					seg(QString("   %1 gap(s), longest %2").arg(c.sum.gapCount).arg(span(c.sum.longestGapMs)), today ? hiText : kWarn);
+				if (c.sum.overlaps)
+					seg("   overlap", today ? hiText : kWarn);
+				if (c.sum.unsetLength)
+					seg("   no length", today ? hiText : kWarn);
+				if (c.missingFiles)
+					seg(QString("   %1 file(s) missing").arg(c.missingFiles), today ? hiText : kBad);
+				p.setPen(sub);
+				QRect itemsR(body.left(), y + fm.height() + 2, body.width(), body.bottom() - (y + fm.height() + 2) + 1);
+				p.drawText(itemsR, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, c.itemLines.join("    "));
+			}
+			p.setClipping(false);
+			continue;
+		}
+
 		const int pad = 5;
 		QRect in = r.adjusted(pad, pad - 1, -pad, -pad + 1);
 		QFont day = font();
@@ -208,7 +255,7 @@ void CalendarGrid::paintEvent(QPaintEvent *)
 			continue;
 		}
 		if (month) {
-			line(hm(m_rd, c.sum.firstStartMs) + "-" + hm(m_rd, c.sum.lastEndMs), sub);
+			line(hm(m_rd, c.sum.firstStartMs).remove(QRegularExpression("^0")) + "-" + hm(m_rd, c.sum.lastEndMs).remove(QRegularExpression("^0")), sub);
 		} else {
 			line(QString("%1 item(s), %2-%3").arg(c.sum.count).arg(hm(m_rd, c.sum.firstStartMs), hm(m_rd, c.sum.lastEndMs)), sub);
 		}
@@ -220,10 +267,18 @@ void CalendarGrid::paintEvent(QPaintEvent *)
 			w << "overlap";
 		if (c.sum.unsetLength)
 			w << "no length";
+		bool drewWarn = true, drewBad = true;
 		if (!w.isEmpty())
-			line(w.join(", "), today ? hiText : kWarn);
+			drewWarn = line(w.join(", "), today ? hiText : kWarn);
 		if (c.missingFiles)
-			line(month ? QString("%1 missing").arg(c.missingFiles) : QString("%1 file(s) missing").arg(c.missingFiles), today ? hiText : kBad);
+			drewBad = line(QString("%1 missing").arg(c.missingFiles), today ? hiText : kBad);
+		// No room for the words: a flat dot, orange for gap or overlap, red for a missing file
+		// (the tooltip says which). Solid, no glow.
+		if (!drewBad || !drewWarn) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(!drewBad ? (today ? hiText : kBad) : (today ? hiText : kWarn));
+			p.drawEllipse(QRect(in.right() - 6 - QFontMetrics(day).horizontalAdvance(QString::number(c.sum.count)) - 8, in.top() + numH / 2 - 3, 7, 7));
+		}
 		if (!month) {
 			int shown = 0;
 			for (const QString &l : c.itemLines) {
@@ -377,5 +432,5 @@ void CalendarView::refresh()
 		m_title->setText(start.toString("d MMM") + " to " + start.addDays(6).toString("d MMM yyyy"));
 	m_grid->setToday(m_rd->dayOf(QDateTime::currentMSecsSinceEpoch()));
 	m_grid->setSelected(m_selected);
-	m_grid->setCells(m_cells, 7);
+	m_grid->setCells(m_cells, month ? 7 : 1);
 }

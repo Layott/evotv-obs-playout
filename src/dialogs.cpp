@@ -830,7 +830,7 @@ void CopyMonthDialog::updateSummary()
 		if (mode() == Rundown::CopyMode::Replace)
 			removes += m_rd->itemsInRange(m_rd->dayStartMs(tm), m_rd->dayStartMs(tm.addMonths(1))).size();
 		if (!lost.isEmpty())
-			lines << QString("Skipped for %1: %2 (no such day there)").arg(tm.toString("MMMM yyyy"), dayList(lost));
+			lines << QString("Skipped for %1: %2 (no matching day there)").arg(tm.toString("MMMM yyyy"), dayList(lost));
 	}
 	QString txt = QString("%1 month(s) will be written (%2 to %3), %4 item(s) in all.")
 			      .arg(t.size()).arg(t.first().toString("MMM yyyy"), t.last().toString("MMM yyyy")).arg(placed);
