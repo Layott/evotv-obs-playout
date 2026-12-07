@@ -1,4 +1,6 @@
 #include "playout-dock.hpp"
+#include "calendar-view.hpp"
+#include "clock-check.hpp"
 #include "dialogs.hpp"
 #include "media-probe.hpp"
 #include "playout-engine.hpp"
@@ -55,8 +57,8 @@ void DropTable::dropEvent(QDropEvent *e)
 
 // -------------------------------------------------------------------------------------- PlayoutDock
 
-PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, QWidget *parent)
-	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine)
+PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, QWidget *parent)
+	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock)
 {
 	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
@@ -77,6 +79,27 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	strip->addWidget(m_auto);
 	lay->addLayout(strip);
 
+	// PC clock warning (only shown when the PC is more than 2 s off internet time)
+	m_clockWarn = new QLabel;
+	m_clockWarn->setWordWrap(true);
+	{
+		QPalette pal = m_clockWarn->palette();
+		pal.setColor(QPalette::WindowText, QColor(230, 140, 40));
+		m_clockWarn->setPalette(pal);
+		QFont wf = m_clockWarn->font();
+		wf.setBold(true);
+		m_clockWarn->setFont(wf);
+	}
+	m_clockWarn->hide();
+	lay->addWidget(m_clockWarn);
+
+	// Tabs: the day list, the week and the month
+	m_tabs = new QTabWidget;
+	m_tabs->setDocumentMode(true);
+	auto *dayPage = new QWidget;
+	auto *dlay = new QVBoxLayout(dayPage);
+	dlay->setContentsMargins(0, 4, 0, 0);
+
 	// Day bar
 	auto *dayBar = new QHBoxLayout;
 	auto *prev = new QPushButton("Previous day");
@@ -89,9 +112,9 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	dayBar->addWidget(m_dateEdit, 1);
 	dayBar->addWidget(next);
 	dayBar->addWidget(today);
-	lay->addLayout(dayBar);
+	dlay->addLayout(dayBar);
 	m_zone = new QLabel("Times in " + m_rd->zone().displayName(QDateTime::currentDateTime(), QTimeZone::LongName));
-	lay->addWidget(m_zone);
+	dlay->addWidget(m_zone);
 
 	// Table
 	m_table = new DropTable(0, ColCount);
@@ -112,9 +135,15 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	m_table->setAcceptDrops(true);
 	m_table->viewport()->setAcceptDrops(true);
 	m_table->setDragDropMode(QAbstractItemView::DropOnly);
-	lay->addWidget(m_table, 1);
+	dlay->addWidget(m_table, 1);
 	m_hint = new QLabel("Drag video files from Explorer onto the table to add them.");
-	lay->addWidget(m_hint);
+	dlay->addWidget(m_hint);
+	m_week = new CalendarView(m_rd, m_settings, CalendarGrid::Mode::Week);
+	m_month = new CalendarView(m_rd, m_settings, CalendarGrid::Mode::Month);
+	m_tabs->addTab(dayPage, "Day list");
+	m_tabs->addTab(m_week, "Week");
+	m_tabs->addTab(m_month, "Month");
+	lay->addWidget(m_tabs, 1);
 
 	// Actions
 	auto *grid = new QGridLayout;
@@ -125,7 +154,8 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	const Btn btns[] = {{"Add files", &PlayoutDock::addFilesDialog}, {"Add live block", &PlayoutDock::addLive},
 			    {"Edit", &PlayoutDock::editSelected},          {"Delete", &PlayoutDock::deleteSelected},
 			    {"Chain times from here", &PlayoutDock::chain}, {"Copy day", &PlayoutDock::copyDay},
-			    {"Copy time range", &PlayoutDock::copyRange},  {"Clear day", &PlayoutDock::clearDay},
+			    {"Copy time range", &PlayoutDock::copyRange},  {"Copy week", &PlayoutDock::copyWeek},
+			    {"Copy month", &PlayoutDock::copyMonth},        {"Clear day", &PlayoutDock::clearDay},
 			    {"Settings", &PlayoutDock::openSettings}};
 	int i = 0;
 	for (const Btn &b : btns) {
@@ -161,6 +191,21 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 		addFiles(files);
 	});
 	connect(m_rd, &Rundown::changed, this, &PlayoutDock::rebuild);
+	for (CalendarView *v : {m_week, m_month}) {
+		connect(v, &CalendarView::dayChosen, this, [this](const QDate &d) {
+			setDay(d);
+			m_tabs->setCurrentIndex(0); // open the day in the day list
+		});
+		connect(v, &CalendarView::gapMinutesChanged, this, [this, v]() {
+			for (CalendarView *o : {m_week, m_month})
+				if (o != v)
+					o->syncGapFromSettings();
+			v->refresh();
+			emit gapMinutesChanged();
+		});
+	}
+	connect(m_clockCk, &ClockCheck::updated, this, &PlayoutDock::refreshClock);
+	refreshClock();
 
 	m_clock.setInterval(1000);
 	connect(&m_clock, &QTimer::timeout, this, &PlayoutDock::refreshStates);
@@ -179,7 +224,19 @@ void PlayoutDock::setDay(const QDate &d)
 	m_day = d;
 	QSignalBlocker b(m_dateEdit);
 	m_dateEdit->setDate(d);
+	m_week->setSelectedDay(d);
+	m_month->setSelectedDay(d);
 	rebuild();
+}
+
+void PlayoutDock::refreshClock()
+{
+	if (m_clockCk->tooFar()) {
+		m_clockWarn->setText(ClockCheck::message(m_clockCk->offsetMs()));
+		m_clockWarn->show();
+	} else {
+		m_clockWarn->hide();
+	}
 }
 
 bool PlayoutDock::fileExists(const QString &path)
@@ -444,6 +501,30 @@ void PlayoutDock::copyRange()
 	if (t.isEmpty())
 		return;
 	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
+}
+
+void PlayoutDock::copyWeek()
+{
+	CopyWeekDialog dlg(m_rd, m_day, this);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+	const QList<QDate> t = dlg.targets();
+	if (t.isEmpty())
+		return;
+	const int n = m_rd->copyWeek(dlg.blockStart(), t, dlg.mode());
+	QMessageBox::information(this, "Copy week", QString("Copied %1 item(s) onto %2 week(s).").arg(n).arg(t.size()));
+}
+
+void PlayoutDock::copyMonth()
+{
+	CopyMonthDialog dlg(m_rd, m_day, this);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+	const QList<QDate> t = dlg.targets();
+	if (t.isEmpty())
+		return;
+	const CopyReport rep = m_rd->copyMonth(dlg.sourceMonth(), t, dlg.align(), dlg.mode());
+	QMessageBox::information(this, "Copy month", monthCopyReport(rep, t.size()));
 }
 
 void PlayoutDock::clearDay()

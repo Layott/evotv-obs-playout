@@ -57,10 +57,16 @@ target_sources(
     src/playout-dock.hpp
     src/dialogs.cpp
     src/dialogs.hpp
+    src/startup.cpp
+    src/startup.hpp
+    src/clock-check.cpp
+    src/clock-check.hpp
+    src/calendar-view.cpp
+    src/calendar-view.hpp
 )
 
 if(WIN32)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys shell32 uuid)
 endif()
 
 # Unit tests: a plain executable with its own asserts (Qt Test is not in the deps).

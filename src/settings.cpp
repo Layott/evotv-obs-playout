@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <algorithm>
 
 QString Settings::secret() const
 {
@@ -33,6 +34,10 @@ bool Settings::load(const QString &path)
 	secretEnc = o["secretDpapi"].toString();
 	report = o["report"].toBool(true);
 	automation = o["automation"].toBool(false);
+	restartAfterCrash = o["restartAfterCrash"].toBool(true);
+	startWithWindows = o["startWithWindows"].toBool(false);
+	wasStreaming = o["wasStreaming"].toBool(false);
+	gapMinutes = std::clamp(o["gapMinutes"].toInt(5), 1, 600);
 	return true;
 }
 
@@ -46,6 +51,10 @@ bool Settings::save(const QString &path) const
 	o["secretDpapi"] = secretEnc;
 	o["report"] = report;
 	o["automation"] = automation;
+	o["restartAfterCrash"] = restartAfterCrash;
+	o["startWithWindows"] = startWithWindows;
+	o["wasStreaming"] = wasStreaming;
+	o["gapMinutes"] = gapMinutes;
 	QSaveFile f(path);
 	if (!f.open(QIODevice::WriteOnly))
 		return false;

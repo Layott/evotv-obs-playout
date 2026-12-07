@@ -463,7 +463,7 @@ CopyDialog::CopyDialog(Rundown *rd, const QDate &sourceDay, bool range, QWidget 
 	: QDialog(parent), m_rd(rd), m_source(sourceDay), m_range(range)
 {
 	setWindowTitle(range ? "Copy time range" : "Copy day");
-	setMinimumWidth(460);
+	setMinimumWidth(480);
 	auto *form = new QFormLayout;
 	form->addRow("From day", new QLabel(sourceDay.toString("dddd d MMMM yyyy")));
 	if (range) {
@@ -472,6 +472,16 @@ CopyDialog::CopyDialog(Rundown *rd, const QDate &sourceDay, bool range, QWidget 
 		form->addRow("Items starting from", m_from);
 		form->addRow("Up to (not including)", m_to);
 	}
+	m_pickRange = new QRadioButton("Pick the days: from a first to a last day, on these weekdays");
+	m_repeat = new QRadioButton("Repeat: every N days after this one, until a date");
+	m_pickRange->setChecked(true);
+	{
+		auto *g1 = new QButtonGroup(this);
+		g1->addButton(m_pickRange);
+		g1->addButton(m_repeat);
+	}
+	form->addRow(m_pickRange);
+
 	m_first = dateEdit(sourceDay.addDays(1));
 	m_last = dateEdit(sourceDay.addDays(1));
 	form->addRow("Copy to, first day", m_first);
@@ -488,6 +498,15 @@ CopyDialog::CopyDialog(Rundown *rd, const QDate &sourceDay, bool range, QWidget 
 	}
 	form->addRow("On these weekdays", days);
 
+	form->addRow(m_repeat);
+	m_every = new QSpinBox;
+	m_every->setRange(1, 365);
+	m_every->setValue(7);
+	m_every->setSuffix(" day(s)  (7 = the same weekday every week)");
+	m_until = dateEdit(sourceDay.addDays(28));
+	form->addRow("Repeat every", m_every);
+	form->addRow("Repeat until (included)", m_until);
+
 	if (range) {
 		m_useNewStart = new QCheckBox("Move the start of the range to a new time");
 		m_newStart = timeEdit(QTime(20, 0));
@@ -500,7 +519,13 @@ CopyDialog::CopyDialog(Rundown *rd, const QDate &sourceDay, bool range, QWidget 
 					   : "Replace: empty the target days first");
 	m_add = new QRadioButton("Add: keep what is already on the target days");
 	m_replace->setChecked(true);
+	{
+		auto *g2 = new QButtonGroup(this);
+		g2->addButton(m_replace);
+		g2->addButton(m_add);
+	}
 	m_summary = new QLabel;
+	m_summary->setWordWrap(true);
 
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -517,11 +542,28 @@ CopyDialog::CopyDialog(Rundown *rd, const QDate &sourceDay, bool range, QWidget 
 		updateSummary();
 	});
 	connect(m_last, &QDateEdit::dateChanged, this, &CopyDialog::updateSummary);
+	connect(m_until, &QDateEdit::dateChanged, this, &CopyDialog::updateSummary);
+	connect(m_every, qOverload<int>(&QSpinBox::valueChanged), this, &CopyDialog::updateSummary);
+	connect(m_pickRange, &QRadioButton::toggled, this, &CopyDialog::modeChanged);
+	modeChanged();
+}
+
+void CopyDialog::modeChanged()
+{
+	const bool rep = m_repeat->isChecked();
+	m_first->setEnabled(!rep);
+	m_last->setEnabled(!rep);
+	for (QCheckBox *c : m_dow)
+		c->setEnabled(!rep);
+	m_every->setEnabled(rep);
+	m_until->setEnabled(rep);
 	updateSummary();
 }
 
 QList<QDate> CopyDialog::targets() const
 {
+	if (m_repeat->isChecked())
+		return Rundown::repeatDates(m_source.addDays(m_every->value()), m_every->value(), m_until->date(), 400);
 	QList<QDate> out;
 	for (QDate d = m_first->date(); d <= m_last->date() && out.size() < 400; d = d.addDays(1))
 		if (m_dow[d.dayOfWeek() - 1]->isChecked())
@@ -531,7 +573,13 @@ QList<QDate> CopyDialog::targets() const
 
 void CopyDialog::updateSummary()
 {
-	m_summary->setText(QString("%1 day(s) will be written.").arg(targets().size()));
+	const QList<QDate> t = targets();
+	QString s = QString("%1 day(s) will be written").arg(t.size());
+	if (!t.isEmpty())
+		s += QString(", from %1 to %2").arg(t.first().toString("ddd d MMM yyyy"), t.last().toString("ddd d MMM yyyy"));
+	if (t.size() >= 400)
+		s += " (the most one copy writes is 400 days)";
+	m_summary->setText(s + ".");
 }
 
 Rundown::CopyMode CopyDialog::mode() const
@@ -554,6 +602,266 @@ std::optional<QTime> CopyDialog::targetStart() const
 	if (m_range && m_useNewStart->isChecked())
 		return m_newStart->time();
 	return std::nullopt;
+}
+
+// ------------------------------------------------------------------------------------ copy week
+
+static QString dayList(const QList<DayMap> &l, int maxShown = 12)
+{
+	QStringList parts;
+	for (const DayMap &m : l) {
+		if (parts.size() >= maxShown) {
+			parts << QString("and %1 more").arg(l.size() - maxShown);
+			break;
+		}
+		parts << m.from.toString("d MMM");
+	}
+	return parts.join(", ");
+}
+
+CopyWeekDialog::CopyWeekDialog(Rundown *rd, const QDate &startDay, QWidget *parent) : QDialog(parent), m_rd(rd)
+{
+	setWindowTitle("Copy week");
+	setMinimumWidth(500);
+	m_start = dateEdit(startDay);
+	m_block = new QLabel;
+	m_weeks = new QSpinBox;
+	m_weeks->setRange(1, 104);
+	m_weeks->setValue(4);
+	m_weeks->setSuffix(" week(s)");
+	m_until = dateEdit(startDay.addDays(28));
+	m_count = new QRadioButton("Onto the following");
+	m_untilRadio = new QRadioButton("Every week until (a week is copied when it starts on or before this day)");
+	m_count->setChecked(true);
+	m_replace = new QRadioButton("Replace: empty the 7 days of each target week first");
+	m_add = new QRadioButton("Add: keep what is already in the target weeks");
+	m_replace->setChecked(true);
+	{
+		auto *g1 = new QButtonGroup(this);
+		g1->addButton(m_count);
+		g1->addButton(m_untilRadio);
+		auto *g2 = new QButtonGroup(this);
+		g2->addButton(m_replace);
+		g2->addButton(m_add);
+	}
+	m_summary = new QLabel;
+	m_summary->setWordWrap(true);
+	m_block->setWordWrap(true);
+
+	auto *form = new QFormLayout;
+	form->addRow("The week starts on", m_start);
+	form->addRow("", m_block);
+	auto *cw = new QWidget;
+	auto *cl = new QHBoxLayout(cw);
+	cl->setContentsMargins(0, 0, 0, 0);
+	cl->addWidget(m_count);
+	cl->addWidget(m_weeks);
+	cl->addStretch(1);
+	form->addRow(cw);
+	form->addRow(m_untilRadio);
+	form->addRow("Until (included)", m_until);
+
+	m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	connect(m_buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	auto *lay = new QVBoxLayout(this);
+	lay->addLayout(form);
+	lay->addWidget(m_replace);
+	lay->addWidget(m_add);
+	lay->addWidget(m_summary);
+	lay->addWidget(m_buttons);
+	for (auto *w : {m_start, m_until})
+		connect(w, &QDateEdit::dateChanged, this, &CopyWeekDialog::updateSummary);
+	connect(m_weeks, qOverload<int>(&QSpinBox::valueChanged), this, &CopyWeekDialog::updateSummary);
+	connect(m_count, &QRadioButton::toggled, this, &CopyWeekDialog::updateSummary);
+	connect(m_replace, &QRadioButton::toggled, this, &CopyWeekDialog::updateSummary);
+	updateSummary();
+}
+
+QDate CopyWeekDialog::blockStart() const
+{
+	return m_start->date();
+}
+
+QList<QDate> CopyWeekDialog::targets() const
+{
+	return Rundown::weekTargets(m_start->date(), m_count->isChecked() ? m_weeks->value() : 0, m_until->date());
+}
+
+Rundown::CopyMode CopyWeekDialog::mode() const
+{
+	return m_replace->isChecked() ? Rundown::CopyMode::Replace : Rundown::CopyMode::Add;
+}
+
+void CopyWeekDialog::updateSummary()
+{
+	m_weeks->setEnabled(m_count->isChecked());
+	m_until->setEnabled(!m_count->isChecked());
+	const QDate s = m_start->date();
+	const int n = m_rd->itemsInRange(m_rd->dayStartMs(s), m_rd->dayStartMs(s.addDays(7))).size();
+	m_block->setText(QString("The block is %1 to %2 (7 days, %3 item(s)).")
+				 .arg(s.toString("ddd d MMM yyyy"), s.addDays(6).toString("ddd d MMM yyyy")).arg(n));
+	const QList<QDate> t = targets();
+	QString txt;
+	if (t.isEmpty()) {
+		txt = "No target week yet: pick a later date or at least one week.";
+	} else {
+		int removes = 0;
+		if (mode() == Rundown::CopyMode::Replace)
+			for (const QDate &d : t)
+				removes += m_rd->itemsInRange(m_rd->dayStartMs(d), m_rd->dayStartMs(d.addDays(7))).size();
+		txt = QString("%1 week(s) will be written, %2 to %3 (the last week ends %4), %5 item(s) in all.")
+			      .arg(t.size()).arg(t.first().toString("ddd d MMM"), t.last().toString("ddd d MMM yyyy"),
+						 t.last().addDays(6).toString("ddd d MMM yyyy")).arg(n * t.size());
+		if (mode() == Rundown::CopyMode::Replace)
+			txt += QString(" Replace removes %1 item(s) that are there now.").arg(removes);
+		if (n == 0)
+			txt += " That week has no items, so nothing would be written.";
+	}
+	m_summary->setText(txt);
+	m_buttons->button(QDialogButtonBox::Ok)->setEnabled(!t.isEmpty() && n > 0);
+}
+
+// ----------------------------------------------------------------------------------- copy month
+
+CopyMonthDialog::CopyMonthDialog(Rundown *rd, const QDate &anyDay, QWidget *parent) : QDialog(parent), m_rd(rd)
+{
+	setWindowTitle("Copy month");
+	setMinimumWidth(540);
+	m_month = new QDateEdit(QDate(anyDay.year(), anyDay.month(), 1));
+	m_month->setDisplayFormat("MMMM yyyy");
+	m_month->setCalendarPopup(true);
+	m_months = new QSpinBox;
+	m_months->setRange(1, 24);
+	m_months->setValue(3);
+	m_months->setSuffix(" month(s)");
+	m_info = new QLabel;
+	m_info->setWordWrap(true);
+
+	m_dates = new QRadioButton("Same dates: the 5th goes onto the 5th");
+	m_weekdays = new QRadioButton("Same weekdays: the 2nd Tuesday goes onto the 2nd Tuesday");
+	m_dates->setChecked(true);
+	auto *dHelp = new QLabel("Every day keeps its date number, whatever weekday that is. A 29th, 30th or 31st that "
+				 "the target month does not have is skipped and listed.");
+	auto *wHelp = new QLabel("Every day keeps its weekday and its place in the month (1st, 2nd, 3rd, 4th or 5th of that "
+				 "weekday), so a Tuesday show stays on a Tuesday. A 5th Monday, Tuesday and so on that the target "
+				 "month does not have is skipped and listed.");
+	for (auto *l : {dHelp, wHelp}) {
+		l->setWordWrap(true);
+		l->setContentsMargins(22, 0, 0, 4);
+		QPalette pal = l->palette();
+		pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+		l->setPalette(pal);
+	}
+	m_replace = new QRadioButton("Replace: empty each whole target month first");
+	m_add = new QRadioButton("Add: keep what is already in the target months");
+	m_replace->setChecked(true);
+	{
+		auto *g1 = new QButtonGroup(this);
+		g1->addButton(m_dates);
+		g1->addButton(m_weekdays);
+		auto *g2 = new QButtonGroup(this);
+		g2->addButton(m_replace);
+		g2->addButton(m_add);
+	}
+	m_summary = new QLabel;
+	m_summary->setWordWrap(true);
+
+	auto *form = new QFormLayout;
+	form->addRow("Copy the month", m_month);
+	form->addRow("", m_info);
+	form->addRow("Onto the following", m_months);
+	m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	connect(m_buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	auto *lay = new QVBoxLayout(this);
+	lay->addLayout(form);
+	lay->addWidget(m_dates);
+	lay->addWidget(dHelp);
+	lay->addWidget(m_weekdays);
+	lay->addWidget(wHelp);
+	lay->addWidget(m_replace);
+	lay->addWidget(m_add);
+	lay->addWidget(m_summary);
+	lay->addWidget(m_buttons);
+	connect(m_month, &QDateEdit::dateChanged, this, &CopyMonthDialog::updateSummary);
+	connect(m_months, qOverload<int>(&QSpinBox::valueChanged), this, &CopyMonthDialog::updateSummary);
+	connect(m_dates, &QRadioButton::toggled, this, &CopyMonthDialog::updateSummary);
+	connect(m_replace, &QRadioButton::toggled, this, &CopyMonthDialog::updateSummary);
+	updateSummary();
+}
+
+QDate CopyMonthDialog::sourceMonth() const
+{
+	return QDate(m_month->date().year(), m_month->date().month(), 1);
+}
+
+QList<QDate> CopyMonthDialog::targets() const
+{
+	return Rundown::monthTargets(sourceMonth(), m_months->value());
+}
+
+MonthAlign CopyMonthDialog::align() const
+{
+	return m_dates->isChecked() ? MonthAlign::SameDates : MonthAlign::SameWeekdays;
+}
+
+Rundown::CopyMode CopyMonthDialog::mode() const
+{
+	return m_replace->isChecked() ? Rundown::CopyMode::Replace : Rundown::CopyMode::Add;
+}
+
+void CopyMonthDialog::updateSummary()
+{
+	const QDate s = sourceMonth();
+	const int n = m_rd->itemsInRange(m_rd->dayStartMs(s), m_rd->dayStartMs(s.addMonths(1))).size();
+	m_info->setText(QString("%1 has %2 item(s).").arg(s.toString("MMMM yyyy")).arg(n));
+	const QList<QDate> t = targets();
+	QStringList lines;
+	int placed = 0, removes = 0;
+	for (const QDate &tm : t) {
+		const MonthMapping mm = Rundown::mapMonth(s, tm, align());
+		QList<DayMap> lost;
+		for (const DayMap &m : mm.maps)
+			placed += m_rd->itemsOnDay(m.from).size();
+		for (const DayMap &m : mm.skipped)
+			if (!m_rd->itemsOnDay(m.from).isEmpty())
+				lost << m;
+		if (mode() == Rundown::CopyMode::Replace)
+			removes += m_rd->itemsInRange(m_rd->dayStartMs(tm), m_rd->dayStartMs(tm.addMonths(1))).size();
+		if (!lost.isEmpty())
+			lines << QString("Skipped for %1: %2 (no such day there)").arg(tm.toString("MMMM yyyy"), dayList(lost));
+	}
+	QString txt = QString("%1 month(s) will be written (%2 to %3), %4 item(s) in all.")
+			      .arg(t.size()).arg(t.first().toString("MMM yyyy"), t.last().toString("MMM yyyy")).arg(placed);
+	if (mode() == Rundown::CopyMode::Replace)
+		txt += QString(" Replace removes %1 item(s) that are there now.").arg(removes);
+	if (!lines.isEmpty())
+		txt += "\n" + lines.join("\n");
+	if (n == 0)
+		txt += "\nThat month has no items, so nothing would be written.";
+	m_summary->setText(txt);
+	m_buttons->button(QDialogButtonBox::Ok)->setEnabled(n > 0);
+}
+
+QString monthCopyReport(const CopyReport &rep, int months)
+{
+	QString s = QString("Copied %1 item(s) onto %2 month(s).").arg(rep.copied).arg(months);
+	if (!rep.skipped.isEmpty()) {
+		s += "\n\nSkipped, because the target month has no such day:";
+		QString last;
+		for (const DayMap &m : rep.skipped) {
+			const QString key = m.to.toString("MMMM yyyy");
+			if (key != last) {
+				s += "\n" + key + ": ";
+				last = key;
+			} else {
+				s += ", ";
+			}
+			s += m.from.toString("d MMM");
+		}
+	}
+	return s;
 }
 
 // -------------------------------------------------------------------------------------- settings
@@ -587,6 +895,23 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent)
 	form->addRow("Stream id", m_stream);
 	form->addRow("Playout secret", m_secret);
 	form->addRow("", m_report);
+	m_restart = new QCheckBox("Start streaming again after a crash or power cut");
+	m_restart->setChecked(s.restartAfterCrash);
+	m_startup = new QCheckBox("Open OBS when Windows starts");
+	m_startup->setChecked(s.startWithWindows);
+	auto *recHelp = new QLabel("If OBS was streaming when it stopped without a clean stop, it starts streaming again by "
+				   "itself once automation has put the right item on air. The program always follows the clock, so "
+				   "it picks up where the schedule is now. The startup shortcut goes in your own Startup folder "
+				   "(no admin rights) and opens OBS with --startstreaming when the box above is ticked.");
+	recHelp->setWordWrap(true);
+	{
+		QPalette pal = recHelp->palette();
+		pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+		recHelp->setPalette(pal);
+	}
+	form->addRow("Recovery", m_restart);
+	form->addRow("", m_startup);
+	form->addRow("", recHelp);
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -611,4 +936,6 @@ void SettingsDialog::apply(Settings &s) const
 	if (!m_secret->text().isEmpty())
 		s.setSecret(m_secret->text().trimmed());
 	s.report = m_report->isChecked();
+	s.restartAfterCrash = m_restart->isChecked();
+	s.startWithWindows = m_startup->isChecked();
 }

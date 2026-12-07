@@ -295,6 +295,196 @@ static void testInOut()
 	CHECK(f.key() != b.key());
 }
 
+
+// ------------------------------------------------------------------ planning ahead (inbox 6 and 7)
+
+static void testPlanning(const QTimeZone &zone, const char *label)
+{
+	std::printf("-- planning %s\n", label);
+	// Pure date helpers
+	const QDate a(2027, 1, 28);
+	CHECK(Rundown::repeatDates(a, 7, QDate(2027, 3, 1)) ==
+	      QList<QDate>({QDate(2027, 1, 28), QDate(2027, 2, 4), QDate(2027, 2, 11), QDate(2027, 2, 18), QDate(2027, 2, 25)}));
+	CHECK(Rundown::repeatDates(a, 0, QDate(2027, 3, 1)).isEmpty());
+	CHECK(Rundown::repeatDates(a, 7, QDate(2027, 1, 1)).isEmpty());
+	CHECK(Rundown::repeatDates(a, 1, QDate(2027, 12, 31), 10).size() == 10);
+	CHECK(Rundown::repeatDates(a, 7, a) == QList<QDate>({a})); // until is inclusive
+	const QDate mon(2026, 12, 7);
+	CHECK(Rundown::weekTargets(mon, 3, QDate()) ==
+	      QList<QDate>({QDate(2026, 12, 14), QDate(2026, 12, 21), QDate(2026, 12, 28)}));
+	CHECK(Rundown::weekTargets(mon, 0, QDate(2027, 1, 5)).size() == 4); // Dec 14, 21, 28, Jan 4
+	CHECK(Rundown::weekTargets(mon, 0, QDate(2027, 1, 3)).size() == 3);
+	CHECK(Rundown::weekTargets(mon, 0, QDate(2026, 12, 10)).isEmpty());
+	CHECK(Rundown::monthTargets(QDate(2026, 11, 17), 3) ==
+	      QList<QDate>({QDate(2026, 12, 1), QDate(2027, 1, 1), QDate(2027, 2, 1)}));
+
+	// itemsInRange is half open and summarize reads gaps, overlaps and unset lengths
+	{
+		Rundown r(zone);
+		const QDate d(2027, 1, 6);
+		r.add(mk(r, d, "08:00", 60, "A"));
+		r.add(mk(r, d, "10:00", 30, "B")); // gap 08:00+60 = 09:00 to 10:00 = 60 min
+		r.add(mk(r, d, "10:20", 30, "C")); // overlaps B (B ends 10:30)
+		r.add(mk(r, d, "11:00", 0, "D"));  // no length yet
+		r.add(mk(r, d.addDays(1), "00:00", 30, "next day"));
+		CHECK(r.itemsInRange(r.toMs(d, QTime(8, 0)), r.toMs(d, QTime(10, 0))).size() == 1); // end excluded
+		CHECK(r.itemsInRange(r.toMs(d, QTime(8, 0)), r.toMs(d, QTime(10, 1))).size() == 2);
+		CHECK(r.itemsInRange(r.dayStartMs(d), r.dayStartMs(d.addDays(2))).size() == 5);
+		const DaySummary s = r.summarize(d, 5 * MIN);
+		CHECK(s.count == 4);
+		CHECK(s.firstStartMs == r.toMs(d, QTime(8, 0)));
+		CHECK(s.lastEndMs == r.toMs(d, QTime(10, 50)));
+		CHECK(s.gapCount == 1 && s.longestGapMs == 60 * MIN);
+		CHECK(s.overlaps);
+		CHECK(s.unsetLength == 1);
+		CHECK(r.summarize(d, 61 * MIN).gapCount == 0); // threshold is "at least"
+		CHECK(r.summarize(d, 60 * MIN).gapCount == 1);
+		CHECK(r.summarize(d.addDays(5), 5 * MIN).count == 0);
+		CHECK(!r.summarize(d.addDays(1), 5 * MIN).overlaps);
+	}
+
+	// Copy week: a 7 day block starting on a Wednesday, onto the following 2 weeks
+	{
+		Rundown r(zone);
+		const QDate wed(2027, 1, 6); // a Wednesday
+		r.add(mk(r, wed, "08:00", 60, "W1"));
+		r.add(mk(r, wed.addDays(2), "20:00", 60, "W2")); // Friday
+		r.add(mk(r, wed.addDays(6), "23:30", 60, "W3")); // next Tuesday, last day of the block
+		r.add(mk(r, wed.addDays(7), "09:00", 30, "outside")); // the next block, not copied
+		int nsig = 0;
+		QObject::connect(&r, &Rundown::changed, [&](const QList<QDate> &) { ++nsig; });
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 2, QDate()), Rundown::CopyMode::Add) == 6);
+		CHECK(nsig == 1); // one batch, one signal
+		CHECK(titles(r.itemsOnDay(wed.addDays(7))) == QStringList({"W1", "outside"}));
+		CHECK(r.itemsOnDay(wed.addDays(7))[0].startMs == r.toMs(wed.addDays(7), QTime(8, 0)));
+		CHECK(titles(r.itemsOnDay(wed.addDays(9))) == QStringList({"W2"}));
+		CHECK(titles(r.itemsOnDay(wed.addDays(13))) == QStringList({"W3"}));
+		CHECK(titles(r.itemsOnDay(wed.addDays(14))) == QStringList({"W1"}));
+		CHECK(titles(r.itemsOnDay(wed.addDays(20))) == QStringList({"W3"}));
+		CHECK(r.itemsOnDay(wed).size() == 1); // source untouched
+		// Replace empties the target block first, only inside the 7 days
+		Rundown q(zone);
+		q.add(mk(q, wed, "08:00", 60, "S"));
+		q.add(mk(q, wed.addDays(8), "12:00", 30, "gone"));        // inside block 1
+		q.add(mk(q, wed.addDays(14), "00:00", 30, "kept"));       // first moment of block 2 start is block 2: replaced
+		q.add(mk(q, wed.addDays(21), "00:00", 30, "after"));      // first moment after block 2: kept
+		CHECK(q.copyWeek(wed, {wed.addDays(7), wed.addDays(14)}, Rundown::CopyMode::Replace) == 2);
+		CHECK(titles(q.itemsInRange(q.dayStartMs(wed.addDays(7)), q.dayStartMs(wed.addDays(21)))) == QStringList({"S", "S"}));
+		CHECK(titles(q.itemsOnDay(wed.addDays(21))) == QStringList({"after"}));
+		// A block copied onto itself is skipped
+		CHECK(q.copyWeek(wed, {wed}, Rundown::CopyMode::Replace) == 0);
+	}
+
+	// Repeat until on Copy day and Copy time range (month end crossed)
+	{
+		Rundown r(zone);
+		const QDate d(2027, 1, 25);
+		r.add(mk(r, d, "09:00", 30, "A"));
+		r.add(mk(r, d, "21:00", 30, "B"));
+		const QList<QDate> t = Rundown::repeatDates(d.addDays(2), 2, QDate(2027, 2, 6)); // 27, 29 Jan, 31 Jan, 2, 4, 6 Feb
+		CHECK(t.size() == 6);
+		CHECK(r.copyDay(d, t, Rundown::CopyMode::Add) == 12);
+		CHECK(r.itemsOnDay(QDate(2027, 1, 31)).size() == 2);
+		CHECK(r.itemsOnDay(QDate(2027, 2, 6)).size() == 2);
+		CHECK(r.itemsOnDay(QDate(2027, 2, 5)).size() == 0);
+		CHECK(r.copyRange(d, QTime(20, 0), QTime(23, 0), Rundown::repeatDates(QDate(2027, 2, 8), 7, QDate(2027, 3, 1)),
+				  std::nullopt, Rundown::CopyMode::Add) == 4); // Feb 8, 15, 22, Mar 1
+		CHECK(titles(r.itemsOnDay(QDate(2027, 3, 1))) == QStringList({"B"}));
+	}
+
+	// Month mapping
+	{
+		const MonthMapping same = Rundown::mapMonth(QDate(2027, 1, 10), QDate(2027, 2, 3), MonthAlign::SameDates);
+		CHECK(same.maps.size() == 28 && same.skipped.size() == 3);
+		CHECK(same.maps[4].from == QDate(2027, 1, 5) && same.maps[4].to == QDate(2027, 2, 5));
+		CHECK(same.skipped[0].from == QDate(2027, 1, 29) && same.skipped[2].from == QDate(2027, 1, 31));
+		const MonthMapping wd = Rundown::mapMonth(QDate(2027, 1, 1), QDate(2027, 2, 1), MonthAlign::SameWeekdays);
+		// 1 Jan 2027 is a Friday and 1 Feb 2027 is a Monday: first Friday is 5 Feb
+		CHECK(wd.maps[0].from == QDate(2027, 1, 1) && wd.maps[0].to == QDate(2027, 2, 5));
+		CHECK(wd.maps[4].from == QDate(2027, 1, 5) && wd.maps[4].to == QDate(2027, 2, 2)); // 1st Tuesday
+		CHECK(wd.maps[11].from == QDate(2027, 1, 12) && wd.maps[11].to == QDate(2027, 2, 9)); // 2nd Tuesday
+		for (const DayMap &m : wd.maps)
+			CHECK(m.from.dayOfWeek() == m.to.dayOfWeek() && (m.from.day() - 1) / 7 == (m.to.day() - 1) / 7);
+		// 5th Fri, Sat, Sun of January have no place in February 2027
+		CHECK(wd.skipped.size() == 3 && wd.skipped[0].from == QDate(2027, 1, 29));
+		CHECK(wd.maps.size() + wd.skipped.size() == 31);
+		// 2028 is a leap year: 29 Jan lands on 29 Feb
+		const MonthMapping leap = Rundown::mapMonth(QDate(2028, 1, 1), QDate(2028, 2, 1), MonthAlign::SameDates);
+		CHECK(leap.skipped.size() == 2 && leap.maps.size() == 29);
+	}
+
+	// Copy month: same dates, skipped days listed, Replace empties the whole target month
+	{
+		Rundown r(zone);
+		r.add(mk(r, QDate(2027, 1, 5), "20:00", 60, "tue5"));
+		r.add(mk(r, QDate(2027, 1, 12), "20:00", 60, "tue12"));
+		r.add(mk(r, QDate(2027, 1, 29), "20:00", 60, "fri29"));
+		r.add(mk(r, QDate(2027, 1, 31), "20:00", 60, "sun31"));
+		r.add(mk(r, QDate(2027, 2, 20), "10:00", 60, "old"));
+		r.add(mk(r, QDate(2027, 3, 1), "10:00", 60, "march"));
+		int nsig = 0;
+		QObject::connect(&r, &Rundown::changed, [&](const QList<QDate> &) { ++nsig; });
+		CopyReport rep = r.copyMonth(QDate(2027, 1, 15), {QDate(2027, 2, 1)}, MonthAlign::SameDates, Rundown::CopyMode::Replace);
+		CHECK(nsig == 1);
+		CHECK(rep.copied == 2);
+		CHECK(rep.skipped.size() == 2 && rep.skipped[0].from == QDate(2027, 1, 29) && rep.skipped[1].from == QDate(2027, 1, 31));
+		CHECK(rep.skipped[0].to == QDate(2027, 2, 1));
+		CHECK(r.itemsOnDay(QDate(2027, 2, 5)).size() == 1 && r.itemsOnDay(QDate(2027, 2, 12)).size() == 1);
+		CHECK(r.itemsOnDay(QDate(2027, 2, 20)).isEmpty()); // Replace emptied February
+		CHECK(r.itemsOnDay(QDate(2027, 3, 1)).size() == 1); // March untouched
+		// Same weekdays onto March: the 1st Tuesday (5 Jan) lands on 2 Mar, the 2nd (12 Jan) on 9 Mar
+		rep = r.copyMonth(QDate(2027, 1, 1), {QDate(2027, 3, 1)}, MonthAlign::SameWeekdays, Rundown::CopyMode::Add);
+		CHECK(r.itemsOnDay(QDate(2027, 3, 2)).size() == 1 && r.itemsOnDay(QDate(2027, 3, 2))[0].title == "tue5");
+		CHECK(r.itemsOnDay(QDate(2027, 3, 9)).size() == 1 && r.itemsOnDay(QDate(2027, 3, 9))[0].title == "tue12");
+		// 29 Jan is a 5th Friday and 31 Jan a 5th Sunday; March 2027 has only four of each
+		CHECK(rep.skipped.size() == 2 && rep.skipped[0].from == QDate(2027, 1, 29) && rep.skipped[1].from == QDate(2027, 1, 31));
+		CHECK(r.itemsOnDay(QDate(2027, 3, 28)).isEmpty());
+		CHECK(r.itemsOnDay(QDate(2027, 3, 1)).size() == 1);                           // Add kept "march"
+		// A month copied onto itself is skipped
+		CHECK(r.copyMonth(QDate(2027, 1, 1), {QDate(2027, 1, 20)}, MonthAlign::SameDates, Rundown::CopyMode::Replace).copied == 0);
+		CHECK(r.itemsOnDay(QDate(2027, 1, 5)).size() == 1);
+		// Following months over the year end
+		Rundown y(zone);
+		y.add(mk(y, QDate(2026, 11, 10), "18:00", 30, "N"));
+		CHECK(y.copyMonth(QDate(2026, 11, 1), Rundown::monthTargets(QDate(2026, 11, 1), 3), MonthAlign::SameDates, Rundown::CopyMode::Add).copied == 3);
+		CHECK(y.itemsOnDay(QDate(2027, 1, 10)).size() == 1 && y.itemsOnDay(QDate(2027, 2, 10)).size() == 1);
+	}
+}
+
+static void testPlanningDst()
+{
+	std::printf("-- planning across DST\n");
+	// America/New_York: clocks go forward on Sunday 14 March 2027 and back on 7 November 2027.
+	const QTimeZone ny("America/New_York");
+	Rundown r(ny);
+	const QDate mon(2027, 3, 8); // block 8 to 14 March ends on the spring forward day
+	r.add(mk(r, mon, "20:00", 60, "evening"));
+	r.add(mk(r, QDate(2027, 3, 14), "23:30", 30, "late"));
+	CHECK(r.copyWeek(mon, {QDate(2027, 3, 15), QDate(2027, 3, 22)}, Rundown::CopyMode::Add) == 4);
+	const Item e1 = r.itemsOnDay(QDate(2027, 3, 15))[0];
+	CHECK(r.timeOf(e1.startMs) == QTime(20, 0));
+	// 8 March 20:00 is EST (UTC-5), 15 March 20:00 is EDT (UTC-4): the UTC gap is 7 days minus 1 hour
+	CHECK(e1.startMs - r.itemsOnDay(mon)[0].startMs == 7 * 24 * H - H);
+	CHECK(r.timeOf(r.itemsOnDay(QDate(2027, 3, 21))[0].startMs) == QTime(23, 30));
+	// A Replace of the block that holds the 23 hour day removes everything in it, nothing after it
+	r.add(mk(r, QDate(2027, 3, 14), "02:30", 30, "in the gap")); // does not exist on that day, resolved forward
+	r.add(mk(r, QDate(2027, 3, 29), "00:00", 30, "after block"));
+	CHECK(r.copyWeek(QDate(2027, 3, 15), {QDate(2027, 3, 8)}, Rundown::CopyMode::Replace) == 2);
+	CHECK(r.itemsOnDay(QDate(2027, 3, 8)).size() == 1 && r.itemsOnDay(QDate(2027, 3, 14)).size() == 1);
+	CHECK(r.itemsOnDay(QDate(2027, 3, 14))[0].title == "late");
+	// Month copy over the DST change keeps the clock time: 20 Feb (EST) to 20 March (EDT)
+	Rundown m(ny);
+	m.add(mk(m, QDate(2027, 2, 20), "20:00", 60, "show"));
+	CHECK(m.copyMonth(QDate(2027, 2, 1), {QDate(2027, 3, 1)}, MonthAlign::SameDates, Rundown::CopyMode::Add).copied == 1);
+	CHECK(m.timeOf(m.itemsOnDay(QDate(2027, 3, 20))[0].startMs) == QTime(20, 0));
+	// Repeat across the autumn change
+	Rundown f(ny);
+	f.add(mk(f, QDate(2027, 10, 31), "21:00", 30, "x"));
+	CHECK(f.copyDay(QDate(2027, 10, 31), Rundown::repeatDates(QDate(2027, 11, 1), 1, QDate(2027, 11, 9)), Rundown::CopyMode::Add) == 9);
+	CHECK(f.timeOf(f.itemsOnDay(QDate(2027, 11, 8))[0].startMs) == QTime(21, 0));
+	CHECK(f.summarize(QDate(2027, 11, 7), 5 * MIN).count == 1); // the 25 hour day still lists its item
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -304,6 +494,10 @@ int main(int argc, char **argv)
 	testDst();
 	testCorrupt();
 	testInOut();
+	testPlanning(QTimeZone("Africa/Lagos"), "Africa/Lagos");
+	testPlanning(QTimeZone::utc(), "UTC");
+	testPlanning(QTimeZone("America/New_York"), "America/New_York");
+	testPlanningDst();
 	std::printf("OK unit %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

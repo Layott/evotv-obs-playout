@@ -54,6 +54,38 @@ struct Item {
 	}
 };
 
+// What a calendar cell shows for one day (items that START on the day).
+struct DaySummary {
+	int count = 0;
+	qint64 firstStartMs = 0; // valid when count > 0
+	qint64 lastEndMs = 0;    // latest air end of the day's items
+	int gapCount = 0;        // gaps of at least the threshold between one item ending and the next starting
+	qint64 longestGapMs = 0;
+	bool overlaps = false;
+	int unsetLength = 0;     // items with no length yet
+};
+
+// One day of a source month and the day it lands on in a target month.
+struct DayMap {
+	QDate from;
+	QDate to; // invalid when the target month has no such day
+};
+
+enum class MonthAlign {
+	SameDates,    // the 5th lands on the 5th; a 31st has no place in a 30 day month
+	SameWeekdays, // the 2nd Tuesday lands on the 2nd Tuesday; a 5th Monday may have no place
+};
+
+struct MonthMapping {
+	QList<DayMap> maps;    // days that land somewhere
+	QList<DayMap> skipped; // days with no place (to is invalid)
+};
+
+struct CopyReport {
+	int copied = 0;           // items written
+	QList<DayMap> skipped;    // source days that had items but no place in a target month (to = target month's first day)
+};
+
 class Rundown : public QObject {
 	Q_OBJECT
 public:
@@ -73,6 +105,8 @@ public:
 	// Queries
 	QList<Item> all() const { return m_items; }
 	QList<Item> itemsOnDay(const QDate &day) const;
+	QList<Item> itemsInRange(qint64 fromMs, qint64 toMs) const; // items STARTING in [fromMs, toMs)
+	DaySummary summarize(const QDate &day, qint64 gapThresholdMs) const;
 	std::optional<Item> onAirAt(qint64 ms) const;
 	std::optional<Item> nextAfter(qint64 ms) const;
 	std::optional<Item> find(const QString &id) const;
@@ -91,7 +125,24 @@ public:
 	int copyDay(const QDate &from, const QList<QDate> &targets, CopyMode mode);
 	int copyRange(const QDate &fromDay, const QTime &from, const QTime &to, const QList<QDate> &targets,
 		      std::optional<QTime> targetStart, CopyMode mode);
+	// Copy a 7 day block starting on blockStart onto each block start in targets (the days of a block
+	// keep their time of day). Replace empties the target blocks first.
+	int copyWeek(const QDate &blockStart, const QList<QDate> &targetBlockStarts, CopyMode mode);
+	// Copy a calendar month (sourceMonth = any day of it) onto each target month (any day of it).
+	// Replace empties the whole target months first, then the days that have a place are copied.
+	CopyReport copyMonth(const QDate &sourceMonth, const QList<QDate> &targetMonths, MonthAlign align,
+			     CopyMode mode);
 	int prune(qint64 beforeMs);
+
+	// Pure date helpers shared by the dialogs and the tests (no zone, no items).
+	// first + every, first + 2*every ... up to and including until (at most max dates).
+	static QList<QDate> repeatDates(const QDate &first, int everyDays, const QDate &until, int max = 800);
+	// Block starts for "the following N weeks" (weeks > 0) or "every week until a date" (weeks == 0,
+	// a block is used when its first day is on or before until).
+	static QList<QDate> weekTargets(const QDate &blockStart, int weeks, const QDate &until);
+	// The first day of each of the following `count` months.
+	static QList<QDate> monthTargets(const QDate &sourceMonth, int count);
+	static MonthMapping mapMonth(const QDate &sourceMonth, const QDate &targetMonth, MonthAlign align);
 
 	// Persistence
 	QByteArray toJson() const;
@@ -107,6 +158,14 @@ private:
 	void emitDays(const QSet<QDate> &days);
 	int indexOf(const QString &id) const;
 	QDateTime naive(const QDate &d, const QTime &t) const;
+	struct Plan {
+		QSet<QString> remove;
+		QList<Item> add;
+		QSet<QDate> days;
+	};
+	void planClear(Plan &p, qint64 a, qint64 b) const;
+	void planShift(Plan &p, const QList<Item> &source, qint64 dayShift, qint64 shiftMs) const;
+	int commit(Plan &p);
 
 	QTimeZone m_zone;
 	QList<Item> m_items; // sorted by startMs

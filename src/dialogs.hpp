@@ -4,11 +4,14 @@
 #include <QComboBox>
 #include <QDateEdit>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QRadioButton>
+#include <QSpinBox>
+#include <QButtonGroup>
 #include <QTableWidget>
 #include <QTimeEdit>
 #include <optional>
@@ -113,8 +116,58 @@ private:
 	QDateEdit *m_first, *m_last;
 	QCheckBox *m_dow[7];
 	QRadioButton *m_replace, *m_add;
+	QRadioButton *m_pickRange = nullptr, *m_repeat = nullptr;
+	QSpinBox *m_every = nullptr;
+	QDateEdit *m_until = nullptr;
 	QLabel *m_summary;
+	void modeChanged();
 };
+
+// Copy week: a 7 day block starting on a chosen day, onto the following weeks.
+class CopyWeekDialog : public QDialog {
+	Q_OBJECT
+public:
+	CopyWeekDialog(Rundown *rd, const QDate &startDay, QWidget *parent = nullptr);
+	QDate blockStart() const;
+	QList<QDate> targets() const; // start days of the target blocks
+	Rundown::CopyMode mode() const;
+
+private slots:
+	void updateSummary();
+
+private:
+	Rundown *m_rd;
+	QDateEdit *m_start, *m_until;
+	QRadioButton *m_count, *m_untilRadio, *m_replace, *m_add;
+	QSpinBox *m_weeks;
+	QLabel *m_block, *m_summary;
+	QDialogButtonBox *m_buttons;
+};
+
+// Copy month: a calendar month onto the following months, same dates or same weekdays.
+class CopyMonthDialog : public QDialog {
+	Q_OBJECT
+public:
+	CopyMonthDialog(Rundown *rd, const QDate &anyDayOfMonth, QWidget *parent = nullptr);
+	QDate sourceMonth() const;
+	QList<QDate> targets() const; // first day of each target month
+	MonthAlign align() const;
+	Rundown::CopyMode mode() const;
+
+private slots:
+	void updateSummary();
+
+private:
+	Rundown *m_rd;
+	QDateEdit *m_month;
+	QSpinBox *m_months;
+	QRadioButton *m_dates, *m_weekdays, *m_replace, *m_add;
+	QLabel *m_info, *m_summary;
+	QDialogButtonBox *m_buttons;
+};
+
+// Text for the result of a month copy: how many items, and the skipped days listed.
+QString monthCopyReport(const CopyReport &rep, int months);
 
 class SettingsDialog : public QDialog {
 	Q_OBJECT
@@ -127,6 +180,6 @@ private slots:
 
 private:
 	QLineEdit *m_filler, *m_fillerTitle, *m_api, *m_stream, *m_secret;
-	QCheckBox *m_report;
+	QCheckBox *m_report, *m_restart, *m_startup;
 	bool m_hadSecret;
 };
