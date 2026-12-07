@@ -51,7 +51,7 @@ PlayoutEngine::~PlayoutEngine() = default;
 
 void PlayoutEngine::shutdown()
 {
-	// Leave our three layers hidden so the saved scene collection never carries a visible player.
+	// Hide our three layers (OBS may already have saved the collection by now; start() hides them again).
 	cancelPreroll();
 	m_housekeeping.stop();
 	m_precise.stop();
@@ -295,6 +295,7 @@ void PlayoutEngine::takeFiller(qint64 now, const QString &reason)
 	m_mode = Mode::Filler;
 	m_itemId.clear();
 	m_takeAt = now;
+	m_kicks = 0;
 	const qint64 sc = (reason == "boundary" && sched >= 0) ? sched : now;
 	blog(LOG_INFO, "[evotv-playout] take filler reason=%s scheduled=%lld actual=%lld late=%lldms",
 	     rs.toUtf8().constData(), ll(sc), ll(now), ll(now - sc));
@@ -321,6 +322,7 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 	m_mode = Mode::File;
 	m_itemId = item.id;
 	m_takeAt = now;
+	m_kicks = 0;
 	const qint64 offset = std::max<qint64>(0, now - item.startMs);
 	const qint64 sched = (reason == "boundary") ? m_rd->lastBoundaryAtOrBefore(now) : now;
 	const qint64 sc = sched >= 0 ? sched : now;
@@ -367,6 +369,7 @@ void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason
 	m_mode = Mode::Live;
 	m_itemId = item.id;
 	m_takeAt = now;
+	m_kicks = 0;
 	m_seek.active = false;
 	m_programIsElsewhere = true;
 	switchProgramScene(item.scene);
@@ -379,6 +382,7 @@ void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason
 	     "[evotv-playout] take item=%s kind=live reason=%s scheduled=%lld actual=%lld late=%lldms offset=%lld title=\"%s\"",
 	     item.id.toUtf8().constData(), reason.toUtf8().constData(), ll(sc), ll(now), ll(now - sc),
 	     ll(std::max<qint64>(0, now - item.startMs)), u8(item.title, h2));
+	m_repSig = item.title + "|" + item.subtitle + "|" + QString::number(item.durationMs);
 	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
 }
 
@@ -416,6 +420,11 @@ void PlayoutEngine::tick()
 		m_key = key;
 		takeFor(cur, now);
 		m_startup = false;
+	} else if (cur && (m_mode == Mode::File || m_mode == Mode::Live) && m_itemId == cur->id &&
+		   m_repSig != cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs)) {
+		// The operator edited the title or length of what is on air: tell EVO TV.
+		m_repSig = cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs);
+		m_now->report(cur->title, cur->subtitle, cur->startMs, cur->durationMs);
 	} else if (m_mode == Mode::File && !m_seek.active && now - m_takeAt > 1000 && m_onLayer != LayerNone) {
 		// A file that ends before its slot: filler until the next boundary.
 		obs_media_state st = OBS_MEDIA_STATE_NONE;
@@ -446,10 +455,46 @@ void PlayoutEngine::tick()
 			}
 		}
 	}
+	ensurePlaying(now);
 	checkSeek(now);
 	preload(now);
 	prerollTick(now);
 	armTimer(now);
+}
+
+// A player that was made visible must be playing. "Restart on activate" does not fire when the
+// scene was already active (Studio Mode, or a collection saved with the player visible), which left
+// the program black and the seek waiting forever. If the on-air player is stopped a moment after
+// the take, start it ourselves (at most 3 kicks per take).
+void PlayoutEngine::ensurePlaying(qint64 now)
+{
+	if ((m_mode != Mode::File && m_mode != Mode::Filler) || m_onLayer == LayerNone)
+		return;
+	if (now - m_takeAt < 600 || m_kicks >= 3 || now - m_lastKick < 800)
+		return;
+	if (m_mode == Mode::File && m_itemId.isEmpty())
+		return;
+	obs_media_state st = OBS_MEDIA_STATE_NONE;
+	withLayer(m_onLayer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		st = obs_source_media_get_state(src);
+	});
+	if (st != OBS_MEDIA_STATE_STOPPED && st != OBS_MEDIA_STATE_NONE)
+		return;
+	// A file that really finished is handled by the media-ended path, not here.
+	if (m_mode == Mode::File) {
+		const auto it = m_rd->find(m_itemId);
+		if (!it || now >= it->endMs())
+			return;
+	}
+	++m_kicks;
+	m_lastKick = now;
+	blog(LOG_INFO, "[evotv-playout] player layer=%d was stopped %lldms after the take, starting it (kick %d)",
+	     int(m_onLayer), ll(now - m_takeAt), m_kicks);
+	withLayer(m_onLayer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) { obs_source_media_restart(src); });
+	if (m_mode == Mode::File && m_seek.layer == m_onLayer) {
+		m_seek.active = true; // seek again once it plays
+		m_seek.polls = 0;
+	}
 }
 
 void PlayoutEngine::checkSeek(qint64 now)

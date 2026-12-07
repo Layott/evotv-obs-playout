@@ -59,6 +59,7 @@ private:
 	QString playerPath(Layer l);
 	void setPlayerFile(Layer l, const QString &path);
 	void checkSeek(qint64 now);
+	void ensurePlaying(qint64 now);
 	void prerollTick(qint64 now);
 	void cancelPreroll();
 	bool takePreroll(Layer in); // true when `in` was pre-rolled and is now released for air
@@ -77,6 +78,8 @@ private:
 	bool m_suspended = false;
 	bool m_down = false;
 	bool m_hadScene = false;
+	int m_kicks = 0;
+	qint64 m_lastKick = 0;
 	QString m_repSig; // title|subtitle|length last reported for the item on air
 	Mode m_mode = Mode::Off;
 	QString m_key;      // what is on air now (id|start|source) or "gap"

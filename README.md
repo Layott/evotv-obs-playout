@@ -36,8 +36,10 @@ loads on OBS 32 and 33.
 - **Copy day**: copy the whole day onto a range of days, with weekday ticks. Replace empties the
   target days first, Add keeps what is there.
 - **Copy time range**: copy the items that START between two times (for example 08:00 to 12:00) onto
-  other days, at the same clock time or at a new start time. Replace removes only the target items
-  that start inside the target window. A range can run past midnight (20:00 to 02:00).
+  other days, at the same clock time or at a new start time. "Move the start of the range to a new
+  time" moves the range start (the "from" time) to that time, so every copied item shifts by the same
+  amount (range 08:00 to 14:00 moved to 20:00 shifts everything by 12 hours). Replace removes only the
+  target items that start inside the target window. A range can run past midnight (20:00 to 02:00).
 - **Clear day**: removes every item on the shown day, after asking.
 
 A file longer than its slot is cut at the slot end. A file shorter than its slot is followed by the
@@ -48,6 +50,15 @@ filler. If two items overlap, the later start wins at its start and both rows sa
 Press Automation on. The plugin creates the scene "EVO TV Playout" (filler, Player A, Player B) and
 puts it on program. Put overlays (logo, score bug) in that scene ABOVE the three EVO TV sources; they
 stay on top. Pressing Automation off stops the players and leaves the scene to you.
+
+With Automation off, the three EVO TV sources are always hidden and stopped, also right after OBS
+starts and after a scene collection change, even if a collection was saved with one of them visible.
+The plugin never shows or plays anything while Automation is off, and it never changes the program
+scene on its own in that state. To play a file by hand, use your own source.
+
+A player that is made visible must actually play: if it is still stopped 0.6 s after a take, the
+plugin starts it (log line "starting it (kick n)", at most 3 per take) and seeks again. This covers
+OBS not restarting a source whose scene was already active.
 
 Crash recovery: Automation stays on in the settings. After an OBS restart, or after switching
 Automation off and on, the item that should be on air starts again at the right point in its file
@@ -60,6 +71,12 @@ Automation off and on, the item that should be on air starts again at the right 
 - EVO TV address (default https://api.evotv.co), Stream id, Playout secret. The secret is stored
   encrypted with Windows DPAPI for this Windows user and never as plain text. Reporting happens only
   while OBS is streaming. A failed report retries after 2, 5 and 15 seconds, newest wins.
+
+A rundown file that cannot be read is never overwritten: it is renamed `rundown.json.corrupt-<time>`,
+the last good copy (`rundown.json.bak`) is loaded instead, and a message in the dock says what
+happened. If the file cannot even be renamed, saving is switched off until OBS restarts.
+
+If you edit the title or length of what is on air, EVO TV is told again at once (while streaming).
 
 Files live in `%APPDATA%\obs-studio\plugin_config\evotv-playout\`: `rundown.json` (kept with a
 `rundown.json.bak`) and `settings.json`. Items that ended more than 60 days ago are dropped on start.
@@ -79,4 +96,13 @@ CMake is not on PATH here; use the one in Visual Studio Build Tools. Tests: `cte
 
 - The cut back from a live scene is held on the first frame of the next file by a short pre-roll.
 - A manual scene switch by the operator is respected: a file stopped early is taken again at the right point.
-- Studio mode uses the preview then a transition; not walked in the test.
+- Studio Mode: a live block switches the program with preview then transition, and the cut back
+  works (walked in portable OBS 33.0.3, see docs/screenshots 19 to 21). OBS keeps a copy of the
+  selected scene as the preview in Studio Mode. Do not select the "EVO TV Playout" scene in the
+  Scenes list while Studio Mode is on, and never press Transition with it in the preview: that
+  copy is not the scene the plugin drives and shows a stale picture. Switching Automation off and
+  on while that scene was selected in Studio Mode showed a black program in the test; the stopped
+  player kick above fixed the stopped player, the program view of the copy was not investigated
+  further. Safest: leave Studio Mode off on the streaming PC, or keep the playout scene out of the
+  preview.
+- Drag and drop from Explorer was not driven by the test harness (needs a real Explorer window).

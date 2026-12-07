@@ -6,6 +6,7 @@ What has been built, when it was asked, and where the ask came from (owner rule,
 |---|---|---|---|---|
 | Survey of existing OBS scheduling plugins | 7 December 2026 | owner, in session (inbox #3) | 7 December 2026, in session | `tasks/todo.md` status log |
 | EVO TV Playout OBS plugin (rundown, engine, dock, dialogs, now-airing, DPAPI secret) | 7 December 2026 | owner, in session (inbox #1 and #2), via the team lead's brief | 7 December 2026, branch feature/obs-playout-plugin | `src/`, `tests/`, `tools/`, `README.md`, `docs/screenshots/` |
+| Review, fixes and hand walk of the plugin (rundown load safety, automation-off start, collection change, stopped player kick, on-air re-report, dock hand walk, HANDOVER.md) | 7 December 2026 | team lead's brief in session, relaying the owner | 7 December 2026, branch feature/obs-playout-plugin | `src/`, `tests/`, `docs/HANDOVER.md`, `docs/screenshots/05` to `21`, `GATES.md` |
 
 ## Tools installed for this work
 
@@ -19,8 +20,10 @@ What has been built, when it was asked, and where the ask came from (owner rule,
 | Piece | Asked | Where | Why not yet |
 |---|---|---|---|
 | Backend copy of the rundown for the TV guide (G16) | 7 December 2026 | plan in tasks/todo.md | outside the plugin brief |
+| Hand walk of drag and drop from Explorer (G13) | 7 December 2026 | team lead brief ("drag and drop if feasible") | needs a real Explorer window on the owner's screen, not driven |
 
 ## Exists but must not ship
 
 | Piece | Why |
 |---|---|
+| `_test/` (clips, 148 MB long-testsrc.mp4, recordings, logs-before-fix) | test artefacts, ignored by git |

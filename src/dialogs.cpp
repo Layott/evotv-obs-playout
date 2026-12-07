@@ -271,7 +271,7 @@ CopyDialog::CopyDialog(Rundown *rd, const QDate &sourceDay, bool range, QWidget 
 	form->addRow("On these weekdays", days);
 
 	if (range) {
-		m_useNewStart = new QCheckBox("Start the copy at a new time");
+		m_useNewStart = new QCheckBox("Move the start of the range to a new time");
 		m_newStart = timeEdit(QTime(20, 0));
 		m_newStart->setEnabled(false);
 		connect(m_useNewStart, &QCheckBox::toggled, m_newStart, &QWidget::setEnabled);
