@@ -265,6 +265,7 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 			g->nowAiring->waitOffAir(1000);
 		}
 		g->engine->shutdown();
+		g->library->shutdown(); // a scan thread must not outlive the plugin
 		saveRundown();
 		g->sync->saveAll();
 		g->settings.wasStreaming = false; // a clean exit: not a crash
@@ -342,7 +343,11 @@ void obs_module_unload(void)
 		return;
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
 	g->engine->shutdown();
+	if (g->library)
+		g->library->shutdown();
 	saveRundown();
+	if (g->sync)
+		g->sync->saveAll();
 	blog(LOG_INFO, "[evotv-playout] unloaded");
 }
 

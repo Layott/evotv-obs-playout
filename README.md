@@ -135,10 +135,54 @@ into one destination named "legacy EVO TV (now airing only)". It keeps calling t
 `/api/internal/now-airing` with the old body, exactly as before, and does not send the schedule. The old file is kept as
 `settings.json.v0.1.0.bak`. To send the schedule too, add a new destination with a playout key and remove the legacy one.
 
-**Groundwork for two way sync (not built yet).** Every schedule item remembers when it was created or last edited
-(`updatedAt`; a copy is a new item with a new id and time; a file length measured on air is not an edit). Deleted items
-are kept as tombstones (id and time) for 30 days in `rundown.json` (version 3; version 1 and 2 files still load and give
-their items the time of the file). Nothing is sent from the tombstones yet.
+**Change times.** Every schedule item remembers when it was created or last edited (`updatedAt`; a copy is a new item
+with a new id and time; a file length measured on air is not an edit). Deleted items are kept as tombstones (id and
+time) for 30 days in `rundown.json` (version 3; version 1 and 2 files still load and give their items the time of the
+file). Two-way sync below is built on these.
+
+## Media list and two-way sync (version 0.3.0)
+
+With these on, the website can plan the channel too: it sees which videos this PC can play, its editors put them on
+the schedule, and whatever either side changes reaches the other. Per programme, the latest change wins.
+
+**Shared folders.** In **Settings**, under **Shared folders**, press **Add folder** and pick a folder of videos (for
+example `D:AnimeOne Piece`). Only these folders are ever listed, and only their videos (mp4, mov, mkv, ts, m4v,
+webm, flv, avi), sub folders included. A folder inside or around one already shared is refused (a file would be
+listed twice). Removing a folder asks first; the website then marks its files as missing and keeps its schedule.
+Adding the same folder back later gives its files the same ids, so the website's links to shows and episodes survive.
+
+**Per destination**, in its edit window:
+
+- **Share the media list** sends the names, lengths and the path inside the shared folder of every video, plus the
+  names of the OBS scenes (so a live block can be planned). Never the videos, never where the folder is on this PC,
+  never your Windows user name. Sent when the plugin starts, when a file is added, removed or changed in a shared
+  folder (a few seconds after the last change), when a scene is added or renamed, and every 10 minutes if anything
+  changed. Lengths are measured once per file and remembered.
+- **Two-way sync** keeps the schedule in step both ways (it turns the media list on, and replaces **Send the schedule**
+  for that destination). Every 10 seconds the plugin asks the website what changed, takes the changes that are later
+  than its own, then sends what changed here (1.5 seconds after an edit). **Days ahead** is how far ahead the two are
+  compared. A website programme whose video is on this PC plays that file; one whose video is not here shows **Website
+  file, not found on this PC** in the dock and the filler plays instead, until the file appears in a shared folder.
+  A website live block switches to its OBS scene; if the scene is not in OBS the row says **Scene missing**.
+- The key needs the **library** and **sync** permissions. **Test connection** lists what the key may do and says
+  when one is missing. Keys made on evotv.co after 8 December 2026 have all four.
+
+**Who wins.** Each programme is compared on its own, by the time of its last change: the later one is kept on both
+sides, whether it is an edit or a deletion. On an exact tie the website's copy stays. A PC whose clock runs ahead
+cannot win by it: a time in the future counts as now. Rows changed by the website show **From website** in the dock
+for a short while.
+
+**Offline.** Edits made while the website cannot be reached (or OBS is closed) are kept and sent when it can be:
+what is still to send is worked out from the schedule itself, so it survives a restart. The dock then says, for
+example, `Two-way sync: Offline, 3 changes waiting`. A change the website refuses (for example a programme longer
+than 72 hours) is named in the dock, left out, and sent again only after it is edited.
+
+**What you see.** One line per destination, for example
+`EVO TV: Two-way sync: Synced 10:42   Media list: 120 file(s) shared, sent 10:40   Now airing: Last sent 10:42, OK`.
+
+**Proven** (8 December 2026): against the evotv.co server code itself running on this PC, and against the contract
+mock: see `GATES.md` G43 to G48. Not proven yet: the office PC with the real library, a real evotv.co key (production
+was never written to in tests), more than a few hundred files.
 
 ## XMLTV file
 
@@ -259,6 +303,11 @@ the run and switches it off again when the test ends (also on Ctrl+C); `node too
 forces it off and `node tools/check.mjs websocket-off` fails while it is on. The plugin, the install
 script and the operator part of this guide never use or ask for it, and an operator must not enable it.
 `node tools/small-tests.mjs streak` (then `check.mjs streak`) proves the crash loop guard.
+Media list and two-way sync: `node tools/check.mjs sync` (unit tests); `node tools/sync-test.mjs main` against the contract
+mock (then `check.mjs sync-live sync-privacy`); and against the evotv.co server code itself, run locally (backend repo:
+`docker compose -f deploy/docker-compose.dev.yml up -d`, `pnpm db:migrate`, `pnpm dev`, a local account made admin with
+`scripts/promote-admin.ts`): `EVO_ADMIN_EMAIL=... EVO_ADMIN_PASSWORD_FILE=... node tools/sync-real-test.mjs` (then
+`check.mjs sync-real`). It refuses any address that is not loopback, so production is never written to.
 
 ## Known limits
 

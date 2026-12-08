@@ -81,8 +81,12 @@ private:
 };
 
 using ProbeFn = std::function<qint64(const QString &absPath)>;
+using StopFn = std::function<bool()>;
 // Walks every shared folder (recursively, symbolic links not followed), measures new or changed files with `probe`.
-LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, const ProbeFn &probe, int maxFiles = kMaxLibraryFiles);
+// `stopped` is asked between files: when it answers true the walk ends at once and the index comes back NOT ready
+// (a part of a list must never be sent, it would mark the rest missing on the website).
+LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, const ProbeFn &probe, int maxFiles = kMaxLibraryFiles,
+			 const StopFn &stopped = {});
 
 // The body of POST /library. No absolute path, no drive letter, no user name: file names and shared-folder-relative paths only.
 QJsonObject libraryPayload(const LibraryIndex &idx, const QStringList &scenes, qint64 generatedAtMs);
@@ -183,6 +187,10 @@ PullPage parsePull(const QJsonObject &data);
 // True when another page must be fetched: a full page came back (then keep calling with the returned cursor).
 inline bool morePages(const PullPage &p) { return int(p.items.size()) >= kPullPage && !p.cursor.isEmpty(); }
 QString pullPath(const QString &cursor, qint64 fromMs, qint64 toMs); // /api/playout/v1/schedule/changes?since=...&from=...&to=...
+
+// Forgets what is remembered about programmes the PC no longer holds at all (neither an item nor a tombstone, e.g. a
+// tombstone past its 30 days): the state file would otherwise grow for ever. Returns how many entries went.
+int pruneState(SyncState &st, const Rundown &rd);
 
 // Items whose website file is not found yet, or is found now: set the local path from the library.
 // Returns how many items changed.

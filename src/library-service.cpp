@@ -45,6 +45,20 @@ LibraryService::LibraryService(Settings *settings, PublishStatus *status, std::f
 	m_every.setInterval(kEveryMs);
 	connect(&m_every, &QTimer::timeout, this, &LibraryService::scan);
 	connect(&m_watch, &QFileSystemWatcher::directoryChanged, this, [this]() { m_debounce.start(); });
+	m_pool.setMaxThreadCount(1);
+}
+
+void LibraryService::shutdown()
+{
+	m_stop->store(true);
+	m_every.stop();
+	m_debounce.stop();
+	m_scenesDebounce.stop();
+	for (Send &s : m_sends)
+		if (s.retry)
+			s.retry->stop();
+	if (!m_pool.waitForDone(15000))
+		blog(LOG_WARNING, "[evotv-playout] library scan did not stop within 15 s at exit");
 }
 
 void LibraryService::start()
@@ -67,6 +81,8 @@ void LibraryService::scenesChanged()
 void LibraryService::scan()
 {
 	m_debounce.stop();
+	if (m_stop->load())
+		return;
 	if (m_scanning) {
 		m_scanAgain = true;
 		return;
@@ -75,10 +91,13 @@ void LibraryService::scan()
 	const QList<Sync::SharedFolder> folders = m_settings->sharedFolders;
 	QPointer<LibraryService> self(this);
 	Sync::ProbeCache cache = m_cache;
-	QThreadPool::globalInstance()->start([self, folders, cache]() mutable {
-		const QStringList dirs = collectDirs(folders, 3000);
-		const Sync::LibraryIndex idx = Sync::scanFolders(folders, cache, [](const QString &p) { return MediaProbe::probeBlocking(p); });
-		if (!self)
+	const std::shared_ptr<std::atomic<bool>> stop = m_stop;
+	m_pool.start([self, folders, cache, stop]() mutable {
+		const QStringList dirs = collectDirs(folders, 1000);
+		const Sync::LibraryIndex idx = Sync::scanFolders(
+			folders, cache, [](const QString &p) { return MediaProbe::probeBlocking(p); }, Sync::kMaxLibraryFiles,
+			[stop]() { return stop->load(); });
+		if (!self || stop->load())
 			return;
 		QMetaObject::invokeMethod(
 			self.data(),
@@ -95,6 +114,8 @@ void LibraryService::scan()
 void LibraryService::scanned(const Sync::LibraryIndex &idx, const QStringList &dirs)
 {
 	m_scanning = false;
+	if (!idx.ready || m_stop->load())
+		return;
 	m_index = idx;
 	rewatch(dirs);
 	QSaveFile cf(m_cachePath);

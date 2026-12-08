@@ -293,11 +293,19 @@ void SyncService::pushChunk(const QString &destId, quint64 gen, QList<PushChunk>
 			}
 			if (r.status == 422) {
 				// A single change the website will not take: leave it out until it is edited again, and go on with the others.
+				// The words name the programme, so the operator knows which one to fix.
+				QString named = msg;
+				if (!chunk.itemIds.isEmpty()) {
+					const std::optional<Item> item = m_rd->find(chunk.itemIds[0]);
+					if (item)
+						named = "\"" + item->title + "\" at " + clock(item->startMs) + ": " + msg;
+				}
 				for (int i = 0; i < chunk.itemIds.size(); ++i)
-					it->st.refused.insert(chunk.itemIds[i], Refusal{chunk.itemStamps[i], msg});
+					it->st.refused.insert(chunk.itemIds[i], Refusal{chunk.itemStamps[i], named});
 				for (int i = 0; i < chunk.deletionIds.size(); ++i)
-					it->st.refused.insert(chunk.deletionIds[i], Refusal{chunk.deletionStamps[i], msg});
-				it->lastRefusal = msg;
+					it->st.refused.insert(chunk.deletionIds[i], Refusal{chunk.deletionStamps[i], named});
+				it->lastRefusal = named;
+				blog(LOG_WARNING, "[evotv-playout] sync refused one change: %s", msg.toUtf8().constData());
 				pushChunk(destId, gen, chunks, index + 1, from);
 				return;
 			}
@@ -313,14 +321,17 @@ void SyncService::finishOk(const QString &destId)
 	r.busy = false;
 	r.fails = 0;
 	r.notBeforeMs = 0;
+	// The pass is over: a change the website would not take is now in `refused` and left out of the next push, so the
+	// next push goes in chunks again (one request per change would soon meet the website's rate limit).
+	r.single = false;
+	pruneState(r.st, *m_rd);
 	QString text = "Synced " + clock(now);
-	if (!r.lastRefusal.isEmpty() && !r.st.refused.isEmpty()) {
-		text += QString(", %1 change%2 refused: %3").arg(r.st.refused.size()).arg(r.st.refused.size() == 1 ? "" : "s").arg(r.lastRefusal);
+	if (!r.st.refused.isEmpty()) {
+		const QString why = !r.lastRefusal.isEmpty() ? r.lastRefusal : r.st.refused.constBegin()->reason;
+		text += QString(", %1 change%2 refused: %3").arg(r.st.refused.size()).arg(r.st.refused.size() == 1 ? "" : "s").arg(why);
 		m_status->setSync(destId, text, false);
 	} else {
 		r.lastRefusal.clear();
-		if (r.st.refused.isEmpty())
-			r.single = false;
 		m_status->setSync(destId, text, true);
 	}
 	save(destId);

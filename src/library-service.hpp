@@ -10,8 +10,11 @@
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QThreadPool>
 #include <QTimer>
+#include <atomic>
 #include <functional>
+#include <memory>
 
 struct Settings;
 
@@ -23,6 +26,9 @@ public:
 	void start();            // first scan shortly after OBS finished loading, then every 10 minutes
 	void settingsChanged();  // folders or destinations changed: rescan and send again
 	void scenesChanged();    // an OBS scene was added, removed or renamed
+	// At OBS exit, before the plugin is unloaded: stops the timers, tells a running scan to stop and waits for it, so no
+	// thread is left running plugin code after the DLL is gone. Safe to call twice.
+	void shutdown();
 	const Sync::LibraryIndex &index() const { return m_index; }
 	bool ready() const { return m_index.ready; }
 	static constexpr int kEveryMs = 10 * 60 * 1000;
@@ -49,6 +55,8 @@ private:
 	std::function<QStringList()> m_scenes;
 	QString m_cachePath;
 	Sync::ProbeCache m_cache;
+	QThreadPool m_pool; // one scan at a time, owned here so shutdown can wait for it
+	std::shared_ptr<std::atomic<bool>> m_stop = std::make_shared<std::atomic<bool>>(false);
 	Sync::LibraryIndex m_index;
 	bool m_scanning = false, m_scanAgain = false;
 	QFileSystemWatcher m_watch;

@@ -203,3 +203,47 @@ ABANDON: G16 backend copy of the rundown is outside this plugin brief, not start
   CHECK: node tools/check.mjs publish-multi
   EXPECT: /OK publish-multi/
   EVIDENCE: OK publish-multi (tools/publish-multi-test.mjs, portable OBS 33.0.3, three mocks on loopback). A answered 429 twice with Retry-After 4 and was retried 4.0 s later; B failed every schedule with 503 and was retried at 2, 5, 15, 60 s while A stored the schedule at once; "Site B" was removed in the Settings dialog 119 s in, its 120 s retry was due at 208 s and nothing reached B up to 240 s. Exit with a hung third site: first measured 2252 and 2621 ms against 854 ms (1.4 to 1.8 s more), so the wait was lowered from 1.5 s to 1 s and re-measured: 2048 and 1767 ms (0.9 to 1.2 s more); the check fails above 1.5 s more. BUG FOUND AND FIXED by this run: a retry timer remembered the generation it was created in, so after a newer publish or report no retry ever fired again (the old build: the second 429 on A was never retried). Proven both ways: the check fails on the old build's log ("no 429 followed by a successful now-airing on A") and passes on the fixed one. Also fixed: a retry for a switched off destination checked only that it existed; the legacy destination now obeys the https rule too
+
+## Phase 2: media library and two way sync (8 December 2026, owner: "commit and make sure to thoroughly finish up and test")
+
+- [x] G43: Sync unit tests pass (file ids, relative paths, library payload, merge by latest change, ties keep the website, tombstones both ways, outbox, cursor paging, refusals, state round trip)
+  CHECK: node tools/check.mjs sync
+  EXPECT: /OK sync \d+ passed, 0 failed/
+  EVIDENCE: OK sync 163 passed, 0 failed (155 as found; 8 new for the stoppable scan and the state prune, proven both ways: with the stop check and the prune removed the run printed 4 FAIL lines)
+
+- [x] G44: Live against the mock site in the portable OBS 33.0.3: library of 3 files (names and ids only), a plugin programme pushed with its file id, a tombstone sent, website programmes pulled and aired (right file by colour, filler for a missing file, live scene switched)
+  CHECK: node tools/check.mjs sync-live
+  EXPECT: OK sync-live
+  EVIDENCE: OK sync-live library 3 files (ids and names only), plugin programme pushed with its file id, tombstone sent, website programmes pulled within 10 s, Web B aired green (take 2 ms), Web Missing played th
+
+- [x] G45: Nothing the site received holds a path, a drive letter, a user name or the key
+  CHECK: node tools/check.mjs sync-privacy
+  EXPECT: OK sync-privacy
+  EVIDENCE: OK sync-privacy nothing the site received holds a path, a drive letter, a user name or the key; no key in any OBS log or plugin file
+
+- [x] G46: End to end against the REAL evotv.co server code (backend dev c129c55 plus the fix on backend branch fix/playout-library-snapshot, on its local dev Postgres 17 in Docker, never production; the script refuses any non loopback address): key with four scopes, library stored, plugin programme visible in the website's channel schedule, a website programme made through the admin API pulled and aired, an edit on each side wins when later, a deletion each way, an older edit refused and the website copy adopted
+  CHECK: node tools/check.mjs sync-real
+  EXPECT: OK sync-real
+  EVIDENCE: OK sync-real 21 observations against http://127.0.0.1:3060 (2026-12-08T12:22:07.525Z); the website programme aired green (take 2 ms), its live block switched the scene. First run (before the backend fix) held 19 of 21: the website's library read showed the files under a bare folder id with no scenes, a torn read in readLibrary (three reads on three pool connections). Fixed in the backend (one repeatable read transaction), proven by backend test playout-library-snapshot.test.ts failing on the old code and passing on the new; the rerun held 21 of 21. Offline round: a later PC edit beat an earlier website edit, a later website edit beat an earlier PC edit, both sides agree, a PC deletion made with OBS closed reached the website
+
+- [ ] G47: Hand walk in the dock and Settings (portable OBS, screenshots): shared folders add and remove, destination switches (Share the media list, Two-way sync) with the scope text from Test connection, dock lines Two-way sync and Media list, "From website" and "Website file, not found on this PC" rows, offline spell shows changes waiting and catches up
+  EVIDENCE: pending
+
+- [ ] G48: Exit is safe while a library scan runs (no thread left inside the plugin when OBS unloads it), and the sync state does not grow without end
+  EVIDENCE: pending
+
+- [x] G49: Every earlier check still passes on the final DLL (unit, publish, contract, dashes, ui-rules, built, obslog)
+  CHECK: node tools/check.mjs built unit publish sync contract dashes ui-rules
+  EXPECT: OK
+  EVIDENCE: exit 0 on the final DLL: OK built | OK unit 606 passed, 0 failed | OK publish 147 passed, 0 failed | OK sync 163 passed, 0 failed | OK contract identical to the shared copy | OK no dashes | OK ui rules | OK loaded in 33.0.3
+
+- [ ] G50: Version 0.3.0, README, Install guide, docs/HANDOVER.md, docs/PLAYOUT-API.md (contract copy current), tasks/work-log.md and tasks/inbox.md say what phase 2 does and what is not proven; installer package Revision 3 built and checked
+  CHECK: node tools/check.mjs package guide contract
+  EXPECT: OK package
+  EVIDENCE: pending
+
+- [ ] G51: A second reviewer (separate agent, fresh eyes) read the phase 2 diff; every real finding fixed or answered
+  EVIDENCE: pending
+
+- [ ] G52: Pushed to feature/two-way-sync and a PR to dev opened; merge and release only on the owner's word
+  EVIDENCE: pending

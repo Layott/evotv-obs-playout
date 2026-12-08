@@ -841,6 +841,51 @@ static void testSettings()
 	CHECK(scopesOf(QJsonObject{{"scopes", QJsonArray{"schedule", "sync"}}}) == QStringList({"schedule", "sync"}));
 }
 
+// A scan asked to stop ends at once and is not ready (a part list would mark the rest missing on a website); the
+// remembered state forgets programmes the PC no longer holds at all.
+static void testStopAndPrune()
+{
+	QTemporaryDir tmp;
+	const QString root = QDir::cleanPath(tmp.path()) + "/Stop";
+	for (int i = 0; i < 5; ++i)
+		touch(root + QString("/ep%1.mp4").arg(i));
+	SharedFolder sf{"fs", root, "Stop"};
+	ProbeCache cache;
+	int probes = 0;
+	const auto probe = [&](const QString &) {
+		++probes;
+		return qint64(MIN);
+	};
+	const LibraryIndex never = scanFolders({sf}, cache, probe, kMaxLibraryFiles, [] { return false; });
+	CHECK(never.ready && never.files.size() == 5 && probes == 5);
+	ProbeCache fresh;
+	probes = 0;
+	const LibraryIndex at0 = scanFolders({sf}, fresh, probe, kMaxLibraryFiles, [] { return true; });
+	CHECK(!at0.ready && at0.files.isEmpty() && probes == 0);
+	int asked = 0;
+	probes = 0;
+	const LibraryIndex mid = scanFolders({sf}, fresh, probe, kMaxLibraryFiles, [&] { return ++asked > 7; }); // stops among the probes
+	CHECK(!mid.ready && mid.files.isEmpty() && probes > 0 && probes < 5);
+
+	Rundown rd;
+	rd.setNowForTests(T0);
+	rd.add(fileItem("keep", T0 + H, H, "Keep"));
+	rd.add(fileItem("dead", T0 + 2 * H, H, "Dead"));
+	rd.remove("dead"); // a tombstone
+	SyncState st;
+	st.known["keep"] = 1;
+	st.known["ghost"] = 2;
+	st.knownGone["dead"] = 3;
+	st.knownGone["ghost2"] = 4;
+	st.refused["keep"] = Refusal{5, "no"};
+	st.refused["ghost3"] = Refusal{6, "no"};
+	CHECK(pruneState(st, rd) == 3);
+	CHECK(st.known.size() == 1 && st.known.contains("keep"));
+	CHECK(st.knownGone.size() == 1 && st.knownGone.contains("dead"));
+	CHECK(st.refused.size() == 1 && st.refused.contains("keep"));
+	CHECK(pruneState(st, rd) == 0);
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -854,6 +899,7 @@ int main(int argc, char **argv)
 	testPaging();
 	testResolve();
 	testSettings();
+	testStopAndPrune();
 	std::printf("OK sync %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

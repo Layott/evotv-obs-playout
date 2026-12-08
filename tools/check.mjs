@@ -4,7 +4,7 @@
 //        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
 //        package guide installer   (the packaging gates, G32 to G34)
 //        publish contract publish-legacy publish-live publish-multi xmltv   (schedule publishing, G35 to G39)
-//        sync sync-live sync-ui sync-privacy   (media library and two way sync, G43 to G48)
+//        sync sync-live sync-real sync-ui sync-privacy   (media library and two way sync, G43 to G48)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -34,6 +34,17 @@ function newestObsLog() {
 		.map((f) => ({ f: join(dir, f), t: statSync(join(dir, f)).mtimeMs }))
 		.sort((a, b) => b.t - a.t);
 	return files.length ? files[0].f : null;
+}
+// The OBS log that holds `needle` (newest first): a check must read the log of its own run, not whichever ran last.
+function logWith(needle) {
+	const dir = join(OBS, "config", "obs-studio", "logs");
+	if (!existsSync(dir)) return null;
+	const files = readdirSync(dir).filter((f) => f.endsWith(".txt")).map((f) => join(dir, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+	for (const f of files) {
+		const text = readFileSync(f, "utf8");
+		if (text.includes(needle)) return { file: f, text };
+	}
+	return null;
 }
 function readLog() {
 	const f = newestObsLog();
@@ -609,8 +620,8 @@ const checks = {
 		if (miss.path !== "" || miss.fileId !== ids.ids.none) return fail("Web Missing must have no local path and keep its file id");
 		if (live.kind !== "live" || live.scene !== "Test Live") return fail("Web Live lost its scene");
 		// the engine: right file at its time, filler for the missing file, the live scene
-		const l = readLog();
-		if (!l) return fail("no OBS log");
+		const l = logWith("take item=" + ids.localA);
+		if (!l) return fail("no OBS log has a take of the plugin programme " + ids.localA);
 		const takeOf = (id) => new RegExp("\\[evotv-playout\\] take item=" + id + " kind=file reason=(\\w+) scheduled=(\\d+) actual=(\\d+) late=(-?\\d+)ms").exec(l.text);
 		const tA = takeOf(ids.localA), tB = takeOf(b.id);
 		if (!tA || !tB) return fail("no take line for the plugin programme or Web B");
@@ -627,6 +638,29 @@ const checks = {
 		if (!cM || nearest(cM) !== "grey") return fail("during Web Missing the picture is " + (cM ? nearest(cM) : "unknown") + ", not the grey filler");
 		console.log(`OK sync-live library 3 files (ids and names only), plugin programme pushed with its file id, tombstone sent, website programmes pulled within 10 s, Web B aired ${nearest(cB)} (take ${tB[4]} ms), Web Missing played the filler (${nearest(cM)}), live scene switched`);
 	},
+	// End to end against the evotv.co server code run locally (tools/sync-real-test.mjs): every observation the run made
+	// held, the website was a loopback address, and the website's programme really aired (picture by colour) and its live
+	// block switched the scene, read from the OBS log of the streaming round.
+	"sync-real"() {
+		const f = join(TEST, "sync-real-evidence.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/sync-real-test.mjs)");
+		const ev = JSON.parse(readFileSync(f, "utf8"));
+		if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(ev.base)) return fail("the run was not against a loopback website: " + ev.base);
+		const bad = Object.entries(ev.checks).filter(([, v]) => v !== true);
+		if (bad.length) return fail(bad.length + " observation(s) failed: " + bad.map(([k, v]) => k + " = " + JSON.stringify(v)).join("; "));
+		if (Object.keys(ev.checks).length < 21) return fail("only " + Object.keys(ev.checks).length + " observations, expected 21");
+		const all = readAllLogs() || "";
+		const parts = all.split(/(?=\d\d:\d\d:\d\d\.\d{3}: \[evotv-playout\] streaming started at)/);
+		const run = parts.find((p) => p.includes("take item=" + ev.ids.webB));
+		if (!run) return fail("no OBS log has a take of the website programme " + ev.ids.webB);
+		const take = new RegExp("\\[evotv-playout\\] take item=" + ev.ids.webB + " kind=file reason=(\\w+) scheduled=(\\d+) actual=(\\d+) late=(-?\\d+)ms").exec(run);
+		if (!take || Math.abs(Number(take[4])) > 400) return fail("the website programme's take is missing or late: " + (take ? take[4] + " ms" : "none"));
+		if (!run.includes('live switch scene="Test Live" item=' + ev.ids.webLive)) return fail("no live switch for the website's live block");
+		const started = Number(/streaming started at (\d+)/.exec(run)?.[1]);
+		const c = frameColor(join(TEST, "rec-sync-real.flv"), (Number(take[3]) - started) / 1000 + 8);
+		if (nearest(c) !== "green") return fail("the website programme aired " + nearest(c) + " (" + c + "), not clip-b-green");
+		console.log(`OK sync-real ${Object.keys(ev.checks).length} observations against ${ev.base} (${ev.at}); the website programme aired ${nearest(c)} (take ${take[4]} ms), its live block switched the scene`);
+	},
 	"sync-ui"() {
 		const rows = syncRows("ui");
 		if (!rows) return;
@@ -642,9 +676,12 @@ const checks = {
 		if (!text) return fail("no mock logs (run tools/sync-test.mjs main)");
 		if (/_test|Sweez|LAYO|obs-33|[A-Za-z]:[\\/]|\\\\[A-Za-z]/.test(text.replace(/"at":"[^"]*"/g, ""))) return fail("a path, drive letter or user name reached the site");
 		if (text.includes("0123456789abcdef")) return fail("the whole key is in the mock log");
-		const log = readLog();
-		if (log && /0123456789abcdef|evo_pk_test/.test(log.text)) return fail("the key is in the OBS log");
-		console.log("OK sync-privacy nothing the site received holds a path, a drive letter, a user name or the key");
+		const logs = readAllLogs() || "";
+		if (/0123456789abcdef|evo_pk_test|evtv_pk_[0-9a-f]{8}_[0-9a-f]{8,}/.test(logs)) return fail("a key is in an OBS log");
+		const cfgDir = join(OBS, "config", "obs-studio", "plugin_config", "evotv-playout");
+		const files = existsSync(cfgDir) ? readdirSync(cfgDir).filter((f) => f.endsWith(".json")).map((f) => readFileSync(join(cfgDir, f), "utf8")).join(String.fromCharCode(10)) : "";
+		if (/evtv_pk_[0-9a-f]{8}_[0-9a-f]{8,}|evo_pk_test/.test(files)) return fail("a key is in a plugin file in plain text (it must be DPAPI only)");
+		console.log("OK sync-privacy nothing the site received holds a path, a drive letter, a user name or the key; no key in any OBS log or plugin file");
 	},
 	"ui-rules"() {
 		const files = listFiles().filter((f) => /^src\/.*\.(cpp|hpp)$/.test(f));

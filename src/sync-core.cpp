@@ -155,9 +155,10 @@ bool ProbeCache::fromJson(const QByteArray &data)
 	return true;
 }
 
-LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, const ProbeFn &probe, int maxFiles)
+LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, const ProbeFn &probe, int maxFiles, const StopFn &stopped)
 {
 	LibraryIndex idx;
+	const auto halt = [&stopped]() { return stopped && stopped(); };
 	idx.folders = folders;
 	struct Cand {
 		int folder;
@@ -172,6 +173,8 @@ LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, 
 			continue;
 		QDirIterator it(root, QDir::Files | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
 		while (it.hasNext()) {
+			if (halt())
+				return LibraryIndex{}; // not ready: nothing of a part list is used
 			const QString p = it.next();
 			const QFileInfo info = it.fileInfo();
 			if (!isVideoFile(info.fileName()) || info.fileName().size() > 300)
@@ -205,6 +208,8 @@ LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, 
 		f.modifiedMs = c.mtime;
 		f.absPath = c.abs;
 		qint64 dur = 0;
+		if (halt())
+			return LibraryIndex{};
 		if (!cache.lookup(c.abs, c.size, c.mtime, &dur)) {
 			dur = probe ? probe(c.abs) : 0;
 			cache.store(c.abs, c.size, c.mtime, dur);
@@ -613,6 +618,30 @@ QString pullPath(const QString &cursor, qint64 fromMs, qint64 toMs)
 	q += "from=" + QString::fromLatin1(QUrl::toPercentEncoding(Publish::isoUtc(fromMs))) + "&to=" +
 	     QString::fromLatin1(QUrl::toPercentEncoding(Publish::isoUtc(toMs)));
 	return "/api/playout/v1/schedule/changes?" + q;
+}
+
+int pruneState(SyncState &st, const Rundown &rd)
+{
+	QSet<QString> held;
+	for (const Item &it : rd.all())
+		held.insert(it.id);
+	for (const Tombstone &t : rd.tombstones())
+		held.insert(t.id);
+	int n = 0;
+	const auto prune = [&](auto &map) {
+		for (auto it = map.begin(); it != map.end();) {
+			if (held.contains(it.key())) {
+				++it;
+			} else {
+				it = map.erase(it);
+				++n;
+			}
+		}
+	};
+	prune(st.known);
+	prune(st.knownGone);
+	prune(st.refused);
+	return n;
 }
 
 int resolveFiles(Rundown &rd, const LibraryIndex &lib)
