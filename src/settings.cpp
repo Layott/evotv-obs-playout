@@ -28,6 +28,17 @@ QString Settings::clockBase() const
 	return QString();
 }
 
+QString Settings::idForFolderPath(const QString &path)
+{
+	const QString key = Sync::normPath(path);
+	const auto it = folderIdMemory.constFind(key);
+	if (it != folderIdMemory.constEnd())
+		return it.value();
+	const QString id = Sync::newFolderId();
+	folderIdMemory.insert(key, id);
+	return id;
+}
+
 int Settings::indexOfId(const QString &id) const
 {
 	for (int i = 0; i < destinations.size(); ++i)
@@ -49,6 +60,8 @@ static QJsonObject destToJson(const Destination &d)
 	o["sendNowAiring"] = d.sendNowAiring;
 	o["daysAhead"] = d.daysAhead;
 	o["legacy"] = d.legacy;
+	o["shareLibrary"] = d.shareLibrary;
+	o["twoWaySync"] = d.twoWaySync;
 	if (d.legacy)
 		o["streamId"] = d.legacyStreamId;
 	return o;
@@ -70,8 +83,12 @@ static Destination destFromJson(const QJsonObject &o)
 	d.daysAhead = std::clamp(o["daysAhead"].toInt(Destination::kDefaultDays), 1, Destination::kMaxDays);
 	d.legacy = o["legacy"].toBool(false);
 	d.legacyStreamId = o["streamId"].toString();
-	if (d.legacy)
+	d.shareLibrary = o["shareLibrary"].toBool(false);
+	d.twoWaySync = o["twoWaySync"].toBool(false);
+	if (d.legacy) {
 		d.sendSchedule = false; // a legacy destination never publishes the schedule
+		d.shareLibrary = d.twoWaySync = false;
+	}
 	return d;
 }
 
@@ -119,6 +136,25 @@ bool Settings::fromJson(const QJsonObject &o, bool *migrated)
 	xmltvFolder = x["folder"].toString();
 	xmltvChannel = x["channel"].toString("EVO TV");
 	xmltvDays = std::clamp(x["days"].toInt(Destination::kDefaultDays), 1, Destination::kMaxDays);
+	sharedFolders.clear();
+	for (const QJsonValue &v : o["sharedFolders"].toArray()) {
+		const QJsonObject f = v.toObject();
+		Sync::SharedFolder sf;
+		sf.id = f["id"].toString();
+		sf.path = f["path"].toString();
+		if (sf.id.isEmpty() || sf.path.isEmpty())
+			continue;
+		sf.label = f["label"].toString();
+		if (sf.label.isEmpty())
+			sf.label = Sync::folderLabel(sf.path);
+		sharedFolders << sf;
+	}
+	folderIdMemory.clear();
+	const QJsonObject mem = o["folderIds"].toObject();
+	for (auto it = mem.constBegin(); it != mem.constEnd(); ++it)
+		folderIdMemory.insert(it.key(), it.value().toString());
+	for (const Sync::SharedFolder &sf : sharedFolders)
+		folderIdMemory.insert(Sync::normPath(sf.path), sf.id);
 	return true;
 }
 
@@ -144,6 +180,14 @@ QJsonObject Settings::toJson() const
 	x["channel"] = xmltvChannel;
 	x["days"] = xmltvDays;
 	o["xmltv"] = x;
+	QJsonArray folders;
+	for (const Sync::SharedFolder &sf : sharedFolders)
+		folders.append(QJsonObject{{"id", sf.id}, {"path", sf.path}, {"label", sf.label}});
+	o["sharedFolders"] = folders;
+	QJsonObject mem;
+	for (auto it = folderIdMemory.constBegin(); it != folderIdMemory.constEnd(); ++it)
+		mem[it.key()] = it.value();
+	o["folderIds"] = mem;
 	return o;
 }
 

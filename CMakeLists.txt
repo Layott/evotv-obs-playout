@@ -57,6 +57,12 @@ target_sources(
     src/publish-core.hpp
     src/publisher.cpp
     src/publisher.hpp
+    src/sync-core.cpp
+    src/sync-core.hpp
+    src/library-service.cpp
+    src/library-service.hpp
+    src/sync-service.cpp
+    src/sync-service.hpp
     src/playout-engine.cpp
     src/playout-engine.hpp
     src/playout-dock.cpp
@@ -99,6 +105,8 @@ add_executable(
   tests/publish-tests.cpp
   src/publish-core.cpp
   src/publish-core.hpp
+  src/sync-core.cpp
+  src/sync-core.hpp
   src/rundown.cpp
   src/rundown.hpp
   src/settings.cpp
@@ -118,6 +126,34 @@ add_custom_command(
   COMMAND_EXPAND_LISTS
 )
 add_test(NAME publish-tests COMMAND publish-tests)
+
+# Library and two way sync tests: file ids, relative paths, library payload, merge rules, outbox, cursor paging.
+add_executable(
+  sync-tests
+  tests/sync-tests.cpp
+  src/sync-core.cpp
+  src/sync-core.hpp
+  src/publish-core.cpp
+  src/publish-core.hpp
+  src/rundown.cpp
+  src/rundown.hpp
+  src/settings.cpp
+  src/settings.hpp
+  src/secret-store.cpp
+  src/secret-store.hpp
+)
+target_link_libraries(sync-tests PRIVATE Qt6::Core)
+if(WIN32)
+  target_link_libraries(sync-tests PRIVATE crypt32)
+endif()
+set_target_properties(sync-tests PROPERTIES AUTOMOC ON)
+add_custom_command(
+  TARGET sync-tests
+  POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:sync-tests> $<TARGET_FILE_DIR:sync-tests>
+  COMMAND_EXPAND_LISTS
+)
+add_test(NAME sync-tests COMMAND sync-tests)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 

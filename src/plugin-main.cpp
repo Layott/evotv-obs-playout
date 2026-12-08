@@ -13,6 +13,9 @@
 #include <QTimer>
 
 #include "clock-check.hpp"
+#include "dialogs.hpp"
+#include "library-service.hpp"
+#include "sync-service.hpp"
 #include "now-airing.hpp"
 #include "playout-dock.hpp"
 #include "playout-engine.hpp"
@@ -32,6 +35,8 @@ struct Plugin {
 	NowAiring *nowAiring = nullptr;
 	PublishStatus *publishStatus = nullptr;
 	Publisher *publisher = nullptr;
+	LibraryService *library = nullptr;
+	SyncService *sync = nullptr;
 	PlayoutEngine *engine = nullptr;
 	PlayoutDock *dock = nullptr;
 	ClockCheck *clock = nullptr;
@@ -172,6 +177,8 @@ void makeDock()
 		g->engine->applyFiller();
 		applyStartupShortcut();
 		g->clock->checkNow();
+		g->library->settingsChanged();
+		g->sync->settingsChanged();
 		g->publisher->publishNow();
 		g->nowAiring->resend();
 	});
@@ -193,6 +200,8 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		applyStartupShortcut();
 		g->clock->start();
 		g->publisher->start();
+		g->library->start();
+		g->sync->start();
 		if (g->endedWhileStreaming && g->settings.restartAfterCrash) {
 			blog(LOG_INFO, "[evotv-playout] the last session ended while streaming (no clean stop)");
 			if (g->settings.crashStreak >= kMaxCrashStreak) {
@@ -245,6 +254,10 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
 		g->engine->restart();
+		g->library->scenesChanged();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
+		g->library->scenesChanged();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		if (obs_frontend_streaming_active()) { // no "streaming stopped" event reaches us at exit: say off air now, wait at most 1 s
@@ -253,6 +266,7 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		}
 		g->engine->shutdown();
 		saveRundown();
+		g->sync->saveAll();
 		g->settings.wasStreaming = false; // a clean exit: not a crash
 		g->settings.crashStreak = 0;
 		g->stableTimer->stop();
@@ -298,6 +312,9 @@ bool obs_module_load(void)
 	g->publishStatus = new PublishStatus;
 	g->nowAiring = new NowAiring(&g->settings, g->publishStatus, g->rundown);
 	g->publisher = new Publisher(g->rundown, &g->settings, g->publishStatus);
+	g->library = new LibraryService(&g->settings, g->publishStatus, [] { return liveSceneNames(); }, configPath("library-cache.json"));
+	g->sync = new SyncService(g->rundown, &g->settings, g->publishStatus, g->library, QFileInfo(g->rundownPath).absolutePath());
+	QObject::connect(g->library, &LibraryService::indexChanged, g->sync, [] { g->sync->libraryChanged(); });
 	g->engine = new PlayoutEngine(g->rundown, &g->settings, g->nowAiring);
 
 	g->saveTimer = new QTimer;
@@ -306,6 +323,7 @@ bool obs_module_load(void)
 	QObject::connect(g->saveTimer, &QTimer::timeout, [] { saveRundown(); });
 	QObject::connect(g->rundown, &Rundown::changed, g->saveTimer, [] { g->saveTimer->start(); });
 	QObject::connect(g->rundown, &Rundown::changed, g->publisher, [] { g->publisher->requestPublish(); });
+	QObject::connect(g->rundown, &Rundown::changed, g->sync, [] { g->sync->rundownChanged(); });
 	QObject::connect(g->engine, &PlayoutEngine::automationChanged, g->engine, [](bool on) {
 		g->settings.automation = on;
 		g->settings.save(g->settingsPath);

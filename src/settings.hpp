@@ -1,8 +1,11 @@
 #pragma once
 // Plugin settings, saved as settings.json next to the rundown. Every API key is kept DPAPI encrypted.
 #include <QJsonObject>
+#include <QHash>
 #include <QList>
 #include <QString>
+
+#include "sync-core.hpp"
 
 // One website the schedule and "now airing" are sent to. Any site that follows docs/PLAYOUT-API.md works.
 // A legacy destination is the v0.1.0 single EVO TV setting carried over: it only reports now airing,
@@ -19,6 +22,9 @@ struct Destination {
 	int daysAhead = 14; // 1 to 62
 	bool legacy = false;
 	QString legacyStreamId; // legacy only
+	// Phase 2 (needs a key with the library / sync scope). Both are off for a destination saved by an older version.
+	bool shareLibrary = false; // send the names and lengths of the files in the shared folders (and the OBS scene names)
+	bool twoWaySync = false;   // the schedule is kept in step with the website both ways; replaces the v1 window publish
 
 	QString key() const;           // decrypted on demand
 	void setKey(const QString &k); // encrypts, remembers the last 4
@@ -43,6 +49,11 @@ struct Settings {
 	QString xmltvFolder;
 	QString xmltvChannel = "EVO TV";
 	int xmltvDays = Destination::kDefaultDays;
+	// Folders the operator chose to share (only these are ever listed on a website). Ids are kept when a folder is
+	// removed and added again, so the website's mappings survive.
+	QList<Sync::SharedFolder> sharedFolders;
+	QHash<QString, QString> folderIdMemory; // normalised path -> id, local only
+	QString idForFolderPath(const QString &path); // the remembered id, or a new one (and remembered)
 	bool migratedFromV1 = false; // set by load(): the file was a v0.1.0 file and has been converted in memory
 
 	// The address the PC clock check uses: the first enabled destination.

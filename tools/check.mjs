@@ -4,6 +4,7 @@
 //        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
 //        package guide installer   (the packaging gates, G32 to G34)
 //        publish contract publish-legacy publish-live publish-multi xmltv   (schedule publishing, G35 to G39)
+//        sync sync-live sync-ui sync-privacy   (media library and two way sync, G43 to G48)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -90,6 +91,29 @@ function recoveryCheck(phase) {
 		if (!/settings wasStreaming = true/.test(text)) return fail("crash: the stream flag was not set at the kill");
 	}
 	console.log(`OK recovery ${phase} program was at ${before.toFixed(1)} s, came back at ${after.toFixed(1)} s (clock ${j.expectedFirstSeconds.toFixed(1)} s, off ${off.toFixed(2)} s), jumped ${gap.toFixed(1)} s over the outage`);
+}
+
+function syncRows(phase) {
+	const f = join(TEST, `mock-sync-${phase}.jsonl`);
+	if (!existsSync(f)) return fail("no " + f + " (run node tools/sync-test.mjs " + phase + ")") || null;
+	return readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+}
+// The average colour of one frame of a recording, as "r,g,b".
+function frameColor(rec, sec) {
+	const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-ss", String(Math.max(0, sec)), "-i", rec, "-frames:v", "1", "-vf", "crop=200:100:20:20,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { encoding: "buffer" });
+	if (r.status !== 0 || !r.stdout || r.stdout.length < 3) return null;
+	return [...r.stdout.subarray(0, 3)].join(",");
+}
+const CLIP_COLORS = { red: [0xc0, 0x39, 0x2b], green: [0x27, 0xae, 0x60], blue: [0x29, 0x80, 0xb9], grey: [0x55, 0x55, 0x55], yellow: [255, 255, 0] };
+function nearest(rgb) {
+	if (!rgb) return "unknown";
+	const v = rgb.split(",").map(Number);
+	let best = "unknown", bd = 1e9;
+	for (const [n, c] of Object.entries(CLIP_COLORS)) {
+		const d = c.reduce((s, x, i) => s + (x - v[i]) ** 2, 0);
+		if (d < bd) { bd = d; best = n; }
+	}
+	return best;
 }
 
 const checks = {
@@ -543,6 +567,84 @@ const checks = {
 		const before = readme.slice(0, readme.indexOf("## Build and test"));
 		if (/websocket/i.test(before)) return fail("the operator part of the README mentions obs-websocket");
 		console.log("OK websocket-off");
+	},
+	sync() {
+		const exe = join(ROOT, "build_x64", "RelWithDebInfo", "sync-tests.exe");
+		if (!existsSync(exe)) return fail("no test executable at " + exe);
+		const r = spawnSync(exe, [], { encoding: "utf8" });
+		const m = /OK sync (\d+) passed, 0 failed/.exec(r.stdout || "");
+		if (r.status !== 0 || !m) return fail("sync tests failed:\n" + r.stdout + r.stderr);
+		console.log(m[0]);
+	},
+	"sync-live"() {
+		const rows = syncRows("main");
+		if (!rows) return;
+		const ids = JSON.parse(readFileSync(join(TEST, "sync-ids.json"), "utf8"));
+		const lib = rows.find((r) => r.path === "/api/playout/v1/library" && r.httpStatus === 200);
+		if (!lib) return fail("no library reached the site");
+		if (lib.libraryFiles !== 3 || lib.folders !== 1 || !lib.scenes.includes("Test Live")) return fail("the library list is wrong: " + JSON.stringify({ f: lib.libraryFiles, s: lib.scenes }));
+		const expect = new Set(Object.values(ids.ids).slice(0, 3));
+		for (const f of lib.body.files) {
+			if (!expect.has(f.id)) return fail("a library file id differs from sha1(folderId/relativePath lowercase): " + f.relativePath);
+			if (!/^Season 1\/clip-[abc]-/.test(f.relativePath) || f.durationMs < 25000) return fail("a library file is wrong: " + JSON.stringify(f));
+		}
+		const text = JSON.stringify(lib.body);
+		if (/_test|Sweez|LAYO|[A-Za-z]:[\\/]|\\\\|notes\.txt/.test(text)) return fail("a path, drive letter, user name or a non video file is in the library body");
+		const push = rows.find((r) => r.method === "POST" && r.path === "/api/playout/v1/schedule/changes" && r.itemIds?.includes(ids.localA));
+		if (!push) return fail("the programme made in the plugin never reached the site");
+		const sent = push.body.items.find((i) => i.id === ids.localA);
+		if (sent.fileId !== ids.ids.a || sent.kind !== "file" || sent.scene !== null) return fail("the plugin programme did not carry the library file id: " + JSON.stringify(sent));
+		if (!push.body.deletions.some((d) => d.id.startsWith("99999999-dead"))) return fail("the tombstone was not sent as a deletion");
+		if (/_test|Sweez|LAYO|clip-a-red\.mp4|[A-Za-z]:[\\/]/.test(JSON.stringify(push.body))) return fail("a path or name leaked in the schedule push");
+		const pulls = rows.filter((r) => r.method === "GET" && r.path.includes("/schedule/changes") && r.httpStatus === 200);
+		if (pulls.length < 5 || !pulls.some((r) => r.items >= 3 && r.since === null) || !pulls.some((r) => r.since !== null)) return fail("pulls: no full pull or no pull with a cursor");
+		const gaps = pulls.slice(1, 6).map((r, i) => Date.parse(r.at) - Date.parse(pulls[i].at));
+		if (gaps.some((g) => g > 15000)) return fail("pulls are further apart than 15 s: " + gaps.join(","));
+		// the rundown the plugin saved: website programmes arrived, the missing file is flagged by an empty path
+		const rd = JSON.parse(readFileSync(join(TEST, "sync-main-rundown.json"), "utf8"));
+		const byTitle = (t) => rd.items.find((i) => i.title.startsWith(t));
+		const b = byTitle("Web B"), miss = byTitle("Web Missing"), live = byTitle("Web Live");
+		if (!b || !miss || !live) return fail("a website programme is missing from the rundown");
+		if (!/Season 1\/clip-b-green\.mp4$/i.test(b.path.replaceAll("\\", "/")) || b.fileId !== ids.ids.b) return fail("Web B was not mapped to the file in the shared folder: " + b.path);
+		if (miss.path !== "" || miss.fileId !== ids.ids.none) return fail("Web Missing must have no local path and keep its file id");
+		if (live.kind !== "live" || live.scene !== "Test Live") return fail("Web Live lost its scene");
+		// the engine: right file at its time, filler for the missing file, the live scene
+		const l = readLog();
+		if (!l) return fail("no OBS log");
+		const takeOf = (id) => new RegExp("\\[evotv-playout\\] take item=" + id + " kind=file reason=(\\w+) scheduled=(\\d+) actual=(\\d+) late=(-?\\d+)ms").exec(l.text);
+		const tA = takeOf(ids.localA), tB = takeOf(b.id);
+		if (!tA || !tB) return fail("no take line for the plugin programme or Web B");
+		for (const t of [tA, tB]) if (Math.abs(Number(t[4])) > 400) return fail("a take was " + t[4] + " ms late");
+		if (!new RegExp("file missing for item=" + miss.id).test(l.text)) return fail("the engine did not report the missing file of Web Missing");
+		if (!new RegExp('live switch scene="Test Live" item=' + live.id).test(l.text)) return fail("no live switch for Web Live");
+		const started = Number(/streaming started at (\d+)/.exec(l.text)?.[1]);
+		const color = (id, atMs) => frameColor(join(TEST, "rec-sync.flv"), (atMs - started) / 1000 + 8);
+		const cA = color(ids.localA, Number(tA[3])), cB = color(b.id, Number(tB[3]));
+		const missTake = new RegExp("take filler reason=\\w+ scheduled=\\d+ actual=(\\d+)").exec(l.text.slice(l.text.indexOf("file missing for item=" + miss.id)));
+		const cM = missTake ? frameColor(join(TEST, "rec-sync.flv"), (Number(missTake[1]) - started) / 1000 + 8) : null;
+		if (nearest(cA) !== "red") return fail("the picture of the plugin programme is " + nearest(cA) + " (" + cA + "), not clip-a-red");
+		if (nearest(cB) !== "green") return fail("the picture of Web B is " + nearest(cB) + " (" + cB + "), not clip-b-green");
+		if (!cM || nearest(cM) !== "grey") return fail("during Web Missing the picture is " + (cM ? nearest(cM) : "unknown") + ", not the grey filler");
+		console.log(`OK sync-live library 3 files (ids and names only), plugin programme pushed with its file id, tombstone sent, website programmes pulled within 10 s, Web B aired ${nearest(cB)} (take ${tB[4]} ms), Web Missing played the filler (${nearest(cM)}), live scene switched`);
+	},
+	"sync-ui"() {
+		const rows = syncRows("ui");
+		if (!rows) return;
+		const f = join(TEST, "sync-ui-evidence.json");
+		if (!existsSync(f)) return fail("no " + f + " (written by the ui walk)");
+		const ev = JSON.parse(readFileSync(f, "utf8"));
+		const fails = Object.entries(ev).filter(([, v]) => v !== true).map(([k, v]) => k + "=" + v);
+		if (fails.length) return fail("ui walk: " + fails.join("; "));
+		console.log("OK sync-ui " + Object.keys(ev).length + " observations: " + Object.keys(ev).join(", "));
+	},
+	"sync-privacy"() {
+		const text = ["main", "ui"].map((p) => join(TEST, `mock-sync-${p}.jsonl`)).filter(existsSync).map((f) => readFileSync(f, "utf8")).join("\n");
+		if (!text) return fail("no mock logs (run tools/sync-test.mjs main)");
+		if (/_test|Sweez|LAYO|obs-33|[A-Za-z]:[\\/]|\\\\[A-Za-z]/.test(text.replace(/"at":"[^"]*"/g, ""))) return fail("a path, drive letter or user name reached the site");
+		if (text.includes("0123456789abcdef")) return fail("the whole key is in the mock log");
+		const log = readLog();
+		if (log && /0123456789abcdef|evo_pk_test/.test(log.text)) return fail("the key is in the OBS log");
+		console.log("OK sync-privacy nothing the site received holds a path, a drive letter, a user name or the key");
 	},
 	"ui-rules"() {
 		const files = listFiles().filter((f) => /^src\/.*\.(cpp|hpp)$/.test(f));

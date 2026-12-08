@@ -1,0 +1,60 @@
+#pragma once
+// Shares a media list: the videos in the folders the operator picked, as names and lengths only (never the videos,
+// never a path). Scans in the background (recursive, lengths from Windows Media Foundation, cached by path + size +
+// mtime), rescans when a folder changes (debounced) and every 10 minutes, and sends POST /api/playout/v1/library to every
+// destination that shares it, when the list (or the OBS scene list) changed. Owns the index the sync reads.
+#include "publisher.hpp"
+#include "sync-core.hpp"
+
+#include <QFileSystemWatcher>
+#include <QHash>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QTimer>
+#include <functional>
+
+struct Settings;
+
+class LibraryService : public QObject {
+	Q_OBJECT
+public:
+	LibraryService(Settings *settings, PublishStatus *status, std::function<QStringList()> scenes, const QString &cachePath,
+		       QObject *parent = nullptr);
+	void start();            // first scan shortly after OBS finished loading, then every 10 minutes
+	void settingsChanged();  // folders or destinations changed: rescan and send again
+	void scenesChanged();    // an OBS scene was added, removed or renamed
+	const Sync::LibraryIndex &index() const { return m_index; }
+	bool ready() const { return m_index.ready; }
+	static constexpr int kEveryMs = 10 * 60 * 1000;
+	static constexpr int kDebounceMs = 4000;
+
+signals:
+	void indexChanged(); // a scan finished (the list may or may not differ)
+
+private:
+	struct Send {
+		quint64 gen = 0;
+		int attempt = 0;
+		QString okFingerprint; // what the website was last given successfully
+		QTimer *retry = nullptr;
+	};
+	void scan();
+	void scanned(const Sync::LibraryIndex &idx, const QStringList &dirs);
+	void sendAll(bool force);
+	void sendTo(const QString &destId, bool force);
+	void rewatch(const QStringList &dirs);
+
+	Settings *m_settings;
+	PublishStatus *m_status;
+	std::function<QStringList()> m_scenes;
+	QString m_cachePath;
+	Sync::ProbeCache m_cache;
+	Sync::LibraryIndex m_index;
+	bool m_scanning = false, m_scanAgain = false;
+	QFileSystemWatcher m_watch;
+	QTimer m_debounce, m_every, m_scenesDebounce;
+	QNetworkAccessManager m_net;
+	QHash<QString, Send> m_sends;
+	QJsonObject m_payload; // the payload of the current index (generatedAt updated per send)
+	QString m_fingerprint;
+};

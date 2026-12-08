@@ -21,9 +21,19 @@ public:
 		QString now;
 		bool scheduleOk = true;
 		bool nowOk = true;
+		QString sync;    // two way sync: "Synced 10:42", "Offline, 3 changes waiting", "Refused: ..."
+		bool syncOk = true;
+		QString library; // the shared media list: "120 files sent 10:40"
+		bool libraryOk = true;
 	};
 	void setSchedule(const QString &id, const QString &text, bool ok);
 	void setNow(const QString &id, const QString &text, bool ok);
+	void setSync(const QString &id, const QString &text, bool ok);
+	void setLibrary(const QString &id, const QString &text, bool ok);
+	// Rows that just changed because of the website, for a short while (the dock marks them "from website").
+	void markFromWebsite(const QStringList &itemIds, qint64 nowMs);
+	bool fromWebsite(const QString &itemId, qint64 nowMs) const;
+	static constexpr qint64 kFromWebsiteMs = 45 * 1000;
 	Line line(const QString &id) const { return m_lines.value(id); }
 	void forget(const QString &id) { m_lines.remove(id); emit changed(); }
 
@@ -32,6 +42,7 @@ signals:
 
 private:
 	QHash<QString, Line> m_lines;
+	QHash<QString, qint64> m_remote;
 };
 
 class Publisher : public QObject {

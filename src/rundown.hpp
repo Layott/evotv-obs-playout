@@ -25,6 +25,9 @@ struct Item {
 	// When this item was created or last edited (UTC epoch ms), by the Rundown only. For a later two way sync:
 	// per programme the latest change wins. 0 only before the Rundown has seen the item.
 	qint64 updatedAtMs = 0;
+	// Two way sync: the website's media library id this file came from (or was matched to). Kept so a website item
+	// whose file is not on this PC yet still knows what it is waiting for. Empty for a file outside the shared folders.
+	QString fileId;
 
 	// File items: play from inPointMs to outPointMs (0 = to the end of the file). fileLengthMs is the
 	// full length of the file as probed (0 = unknown). durationMs is the slot and defaults to the
@@ -142,6 +145,14 @@ public:
 	// The measured length of a file, learned on air. A measurement, not an edit: updatedAt stays as it was, so it
 	// can never win a later two way sync against what a person changed.
 	bool learnFileLength(const QString &id, qint64 lengthMs);
+	// A file path worked out from the shared media list (a website item whose file was found, or lost). Like a
+	// measured length it is not an edit: updatedAt stays as it was.
+	bool resolveFile(const QString &id, const QString &path, qint64 fileLengthMs);
+	// Two way sync: take an item or a deletion from the website exactly as it is (the website's time, not now), so
+	// it is never sent straight back. The id lives again if it had a tombstone.
+	void upsertSynced(const Item &item);
+	bool removeSynced(const QString &id, qint64 deletedAtMs);
+	std::optional<Tombstone> tombstoneOf(const QString &id) const;
 	bool remove(const QString &id);
 	int clearDay(const QDate &day);
 	int chainFrom(const QString &id);
