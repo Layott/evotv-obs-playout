@@ -185,8 +185,9 @@ private slots:
 private:
 	Destination m_dest;
 	QLineEdit *m_name, *m_url, *m_key, *m_stream;
-	QCheckBox *m_enabled, *m_schedule, *m_now;
+	QCheckBox *m_enabled, *m_schedule, *m_now, *m_library, *m_sync;
 	QSpinBox *m_days;
+	QStringList m_scopes; // from the last Test connection
 	QLabel *m_result;
 	QPushButton *m_test;
 	QNetworkAccessManager *m_net;
@@ -205,9 +206,14 @@ private slots:
 	void addDest();
 	void editDest();
 	void removeDest();
+	void addFolder();
+	void removeFolder();
 
 private:
 	void fillDests();
+	void fillFolders();
+	QListWidget *m_folderList = nullptr;
+	QList<Sync::SharedFolder> m_folders;
 	QLineEdit *m_filler, *m_fillerTitle, *m_xmlFolder, *m_xmlChannel;
 	QCheckBox *m_restart, *m_startup, *m_xmlOn;
 	QSpinBox *m_xmlDays;

@@ -248,13 +248,19 @@ void PlayoutDock::refreshPublish()
 			continue;
 		const PublishStatus::Line l = m_status->line(d.id);
 		QStringList parts;
-		if (d.sendSchedule && !d.legacy)
+		const bool oneWay = d.sendSchedule && !d.legacy && !d.twoWaySync;
+		if (d.twoWaySync && !d.legacy)
+			parts << "Two-way sync: " + (l.sync.isEmpty() ? QString("starting") : l.sync);
+		if (oneWay)
 			parts << "Schedule: " + (l.schedule.isEmpty() ? QString("waiting") : l.schedule);
+		if ((d.shareLibrary || d.twoWaySync) && !d.legacy)
+			parts << "Media list: " + (l.library.isEmpty() ? QString("waiting") : l.library);
 		if (d.sendNowAiring)
 			parts << "Now airing: " + (l.now.isEmpty() ? QString("sends while streaming") : l.now);
 		if (parts.isEmpty())
 			continue;
-		bad = bad || (!l.scheduleOk && !l.schedule.isEmpty() && d.sendSchedule && !d.legacy) || (!l.nowOk && !l.now.isEmpty() && d.sendNowAiring);
+		bad = bad || (!l.scheduleOk && !l.schedule.isEmpty() && oneWay) || (!l.nowOk && !l.now.isEmpty() && d.sendNowAiring) ||
+		      (!l.syncOk && !l.sync.isEmpty() && d.twoWaySync) || (!l.libraryOk && !l.library.isEmpty() && (d.shareLibrary || d.twoWaySync));
 		lines << d.name + ": " + parts.join("   ");
 	}
 	if (m_settings->xmltvOn) {
@@ -325,6 +331,8 @@ void PlayoutDock::rebuild()
 		cell(ColLength, formatLength(it.durationMs > 0 ? it.airEndMs() - it.startMs : 0));
 		cell(ColTitle, it.title);
 		QString src = it.kind == Item::File ? QFileInfo(it.path).fileName() : "Live: " + it.scene;
+		if (it.kind == Item::File && it.path.isEmpty() && !it.fileId.isEmpty())
+			src = "Website file, not found on this PC";
 		if (it.kind == Item::File && (it.inPointMs > 0 || it.outPointMs > 0))
 			src += "  [" + (it.inPointMs > 0 ? formatLength(it.inPointMs) : QString("0:00:00")) + " to " +
 			       (it.outPointMs > 0 ? formatLength(it.outPointMs) : QString("end")) + "]";
@@ -347,6 +355,7 @@ void PlayoutDock::refreshStates()
 	if (++m_tickCount % 5 == 0)
 		m_exists.clear();
 	const QSet<QString> overlaps = m_rd->overlappingIds();
+	const QStringList scenes = liveSceneNames();
 	const auto nextItem = m_rd->nextAfter(now);
 	const QString onAirId = m_engine->automationOn() ? m_engine->currentItemId() : QString();
 
@@ -362,6 +371,7 @@ void PlayoutDock::refreshStates()
 		QColor color;
 		const bool problem[3] = {it->kind == Item::File && !fileExists(it->path), overlaps.contains(id),
 					 it->durationMs <= 0};
+		const bool noScene = it->kind == Item::Live && !scenes.contains(it->scene);
 		if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
 			states << "On air";
 			color = QColor(60, 170, 90);
@@ -370,14 +380,20 @@ void PlayoutDock::refreshStates()
 		} else if (nextItem && nextItem->id == id) {
 			states << "Next";
 		}
+		if (m_status->fromWebsite(id, now))
+			states << "From website";
 		if (problem[0])
 			states << "File missing";
+		if (noScene)
+			states << "Scene missing";
 		if (problem[1])
 			states << "Overlaps";
 		if (problem[2])
 			states << "Set length";
-		if (problem[0] || problem[1] || problem[2])
+		if (problem[0] || problem[1] || problem[2] || noScene)
 			color = QColor(230, 140, 40);
+		else if (!color.isValid() && m_status->fromWebsite(id, now))
+			color = QColor(70, 140, 220);
 		auto *stateCell = m_table->item(r, ColState);
 		if (stateCell) {
 			stateCell->setText(states.join(", "));

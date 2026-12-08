@@ -3,6 +3,10 @@
 
 #include <QDateTime>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QScrollArea>
+#include <algorithm>
 #include <QDir>
 #include <QHeaderView>
 #include <QFileDialog>
@@ -935,6 +939,19 @@ DestinationDialog::DestinationDialog(const Destination &d, QWidget *parent) : QD
 	m_schedule->setChecked(d.sendSchedule && !d.legacy);
 	m_now = new QCheckBox("Send what is on air now (only while OBS is streaming)");
 	m_now->setChecked(d.sendNowAiring);
+	m_library = new QCheckBox("Share the media list (names and lengths of the files in the shared folders, never the videos)");
+	m_library->setChecked(d.shareLibrary || d.twoWaySync);
+	m_sync = new QCheckBox("Two-way sync: the website and this schedule follow each other (the latest change wins)");
+	m_sync->setChecked(d.twoWaySync);
+	connect(m_sync, &QCheckBox::toggled, this, [this](bool on) {
+		if (on) {
+			m_library->setChecked(true); // the website needs the file names and the OBS scenes to place programmes
+			m_schedule->setChecked(false);
+		}
+		m_library->setEnabled(!on);
+		m_schedule->setEnabled(!on);
+		m_days->setEnabled(true);
+	});
 	m_days = new QSpinBox;
 	m_days->setRange(1, Destination::kMaxDays);
 	m_days->setValue(d.daysAhead);
@@ -955,14 +972,28 @@ DestinationDialog::DestinationDialog(const Destination &d, QWidget *parent) : QD
 	form->addRow("", m_schedule);
 	form->addRow("Days ahead to send", m_days);
 	form->addRow("", m_now);
+	form->addRow("", m_library);
+	form->addRow("", m_sync);
+	auto *syncNote = new QLabel("With two-way sync on, the schedule is not sent as a one-way window any more: changes made on the website "
+				    "appear here, changes made here appear there, and per programme the latest change wins. Days ahead is how far "
+				    "ahead the two are compared. The key needs the library and sync permissions (Test connection lists them).");
+	syncNote->setWordWrap(true);
+	grey(syncNote);
+	form->addRow("", syncNote);
 	auto *testRow = new QHBoxLayout;
 	testRow->addWidget(m_test);
 	testRow->addWidget(m_result, 1);
 	form->addRow("", testRow);
+	if (m_sync->isChecked()) {
+		m_library->setEnabled(false);
+		m_schedule->setEnabled(false);
+	}
 	if (d.legacy) {
 		m_schedule->setEnabled(false);
 		m_days->setEnabled(false);
 		m_test->setEnabled(false);
+		m_library->setEnabled(false);
+		m_sync->setEnabled(false);
 		auto *note = new QLabel("This is the connection from the first version of the plugin. It only tells EVO TV what is on air, "
 					"the way it always did. To send the schedule too, add a new destination with a playout key.");
 		note->setWordWrap(true);
@@ -998,10 +1029,19 @@ void DestinationDialog::testConnection()
 					  return;
 				  m_test->setEnabled(true);
 				  const Publish::Envelope env = Publish::parseEnvelope(r.status, r.body);
-				  if (env.ok)
-					  m_result->setText(Publish::whoamiText(env));
-				  else
+				  if (env.ok) {
+					  m_scopes = Sync::scopesOf(env.data);
+					  QString t = Publish::whoamiText(env);
+					  if (!m_scopes.isEmpty())
+						  t += ". This key may: " + m_scopes.join(", ");
+					  if (m_sync->isChecked() && !m_scopes.isEmpty() && !m_scopes.contains("sync"))
+						  t += ". It cannot sync the schedule: ask for a key with the sync permission.";
+					  else if ((m_library->isChecked() || m_sync->isChecked()) && !m_scopes.isEmpty() && !m_scopes.contains("library"))
+						  t += ". It cannot share the media list: ask for a key with the library permission.";
+					  m_result->setText(t);
+				  } else {
 					  m_result->setText(Publish::failureText(r.status, r.networkError, r.networkMessage, env));
+				  }
 			  },
 			  10000);
 }
@@ -1034,6 +1074,10 @@ void DestinationDialog::accept()
 	m_dest.enabled = m_enabled->isChecked();
 	m_dest.sendSchedule = m_dest.legacy ? false : m_schedule->isChecked();
 	m_dest.sendNowAiring = m_now->isChecked();
+	m_dest.twoWaySync = !m_dest.legacy && m_sync->isChecked();
+	m_dest.shareLibrary = !m_dest.legacy && (m_library->isChecked() || m_dest.twoWaySync);
+	if (m_dest.twoWaySync)
+		m_dest.sendSchedule = false; // the v1 window is replaced by the sync
 	m_dest.daysAhead = m_days->value();
 	if (m_dest.id.isEmpty())
 		m_dest.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -1045,8 +1089,12 @@ void DestinationDialog::accept()
 static QString destLine(const Destination &d)
 {
 	QStringList what;
-	if (d.sendSchedule && !d.legacy)
+	if (d.twoWaySync)
+		what << QString("two-way sync %1 days").arg(d.daysAhead);
+	else if (d.sendSchedule && !d.legacy)
 		what << QString("schedule %1 days").arg(d.daysAhead);
+	if (d.shareLibrary && !d.twoWaySync)
+		what << "media list";
 	if (d.sendNowAiring)
 		what << "now airing";
 	QString s = d.name + "   " + d.baseUrl;
@@ -1060,7 +1108,7 @@ static QString destLine(const Destination &d)
 	return s;
 }
 
-SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), m_dests(s.destinations)
+SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), m_folders(s.sharedFolders), m_dests(s.destinations)
 {
 	setWindowTitle("EVO TV Playout settings");
 	setMinimumWidth(620);
@@ -1109,6 +1157,32 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), 
 	form->addRow("", destHelp);
 	fillDests();
 
+	// Shared folders: the only files a website is ever told about
+	m_folderList = new QListWidget;
+	m_folderList->setMinimumHeight(70);
+	m_folderList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	auto *fadd = new QPushButton("Add folder");
+	auto *frem = new QPushButton("Remove");
+	connect(fadd, &QPushButton::clicked, this, &SettingsDialog::addFolder);
+	connect(frem, &QPushButton::clicked, this, &SettingsDialog::removeFolder);
+	auto *fb = new QVBoxLayout;
+	fb->addWidget(fadd);
+	fb->addWidget(frem);
+	fb->addStretch(1);
+	auto *fw2 = new QWidget;
+	auto *fl2 = new QHBoxLayout(fw2);
+	fl2->setContentsMargins(0, 0, 0, 0);
+	fl2->addWidget(m_folderList, 1);
+	fl2->addLayout(fb);
+	auto *folderHelp = new QLabel("Folders whose videos the website may list and schedule. Only the file names, lengths and the path "
+				      "inside the folder are shared, never the videos and never where the folder is on this PC. A website "
+				      "that you turned Share the media list on for receives this list.");
+	folderHelp->setWordWrap(true);
+	grey(folderHelp);
+	form->addRow("Shared folders", fw2);
+	form->addRow("", folderHelp);
+	fillFolders();
+
 	// XMLTV
 	m_xmlOn = new QCheckBox("Also save the schedule as an XMLTV file");
 	m_xmlOn->setChecked(s.xmltvOn);
@@ -1147,9 +1221,21 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), 
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	// The form scrolls and OK / Cancel stay below it, always on screen: with shared folders the form is taller than a
+	// 1080 pixel screen (seen on 8 December 2026: OK and Cancel were under the bottom edge).
+	auto *body = new QWidget;
+	body->setLayout(form);
+	auto *scroll = new QScrollArea;
+	scroll->setWidget(body);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	auto *lay = new QVBoxLayout(this);
-	lay->addLayout(form);
+	lay->addWidget(scroll, 1);
 	lay->addWidget(bb);
+	const QScreen *screen = parent && parent->screen() ? parent->screen() : QGuiApplication::primaryScreen();
+	const int room = screen ? screen->availableGeometry().height() - 80 : 900;
+	resize(std::max(minimumWidth(), body->sizeHint().width() + 40), std::min(body->sizeHint().height() + bb->sizeHint().height() + 40, room));
 }
 
 void SettingsDialog::fillDests()
@@ -1160,6 +1246,44 @@ void SettingsDialog::fillDests()
 		m_destList->addItem(destLine(d));
 	if (!m_dests.isEmpty())
 		m_destList->setCurrentRow(std::clamp(row, 0, int(m_dests.size()) - 1));
+}
+
+void SettingsDialog::fillFolders()
+{
+	m_folderList->clear();
+	for (const Sync::SharedFolder &f : m_folders)
+		m_folderList->addItem(f.label + "   " + QDir::toNativeSeparators(f.path));
+}
+
+void SettingsDialog::addFolder()
+{
+	const QString dir = QFileDialog::getExistingDirectory(this, "Choose a folder of videos to share");
+	if (dir.isEmpty())
+		return;
+	for (const Sync::SharedFolder &f : m_folders)
+		if (Sync::foldersOverlap(f.path, dir)) {
+			QMessageBox::information(this, "EVO TV Playout",
+						 "That folder is the same as, inside, or around a folder already shared (" + f.label +
+							 "). A file would be listed twice. Remove the other one first.");
+			return;
+		}
+	Sync::SharedFolder f;
+	f.path = QDir::cleanPath(dir);
+	f.label = Sync::folderLabel(f.path);
+	m_folders << f; // the id is given in apply(), where the settings remember ids of folders shared before
+	fillFolders();
+}
+
+void SettingsDialog::removeFolder()
+{
+	const int i = m_folderList->currentRow();
+	if (i < 0 || i >= m_folders.size())
+		return;
+	if (QMessageBox::question(this, "EVO TV Playout",
+				  "Stop sharing \"" + m_folders[i].label + "\"? Websites mark its files as missing; the schedule keeps its items.") != QMessageBox::Yes)
+		return;
+	m_folders.removeAt(i);
+	fillFolders();
 }
 
 void SettingsDialog::addDest()
@@ -1215,6 +1339,10 @@ void SettingsDialog::apply(Settings &s) const
 	s.fillerPath = m_filler->text().trimmed();
 	s.fillerTitle = m_fillerTitle->text().trimmed();
 	s.destinations = m_dests;
+	s.sharedFolders = m_folders;
+	for (Sync::SharedFolder &f : s.sharedFolders)
+		if (f.id.isEmpty())
+			f.id = s.idForFolderPath(f.path);
 	s.xmltvOn = m_xmlOn->isChecked();
 	s.xmltvFolder = m_xmlFolder->text().trimmed();
 	s.xmltvChannel = m_xmlChannel->text().trimmed().isEmpty() ? QString("EVO TV") : m_xmlChannel->text().trimmed();

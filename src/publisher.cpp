@@ -27,6 +27,42 @@ void PublishStatus::setNow(const QString &id, const QString &text, bool ok)
 	emit changed();
 }
 
+void PublishStatus::setSync(const QString &id, const QString &text, bool ok)
+{
+	Line &l = m_lines[id];
+	l.sync = text;
+	l.syncOk = ok;
+	emit changed();
+}
+
+void PublishStatus::setLibrary(const QString &id, const QString &text, bool ok)
+{
+	Line &l = m_lines[id];
+	l.library = text;
+	l.libraryOk = ok;
+	emit changed();
+}
+
+void PublishStatus::markFromWebsite(const QStringList &itemIds, qint64 nowMs)
+{
+	for (auto it = m_remote.begin(); it != m_remote.end();) {
+		if (nowMs - it.value() > kFromWebsiteMs)
+			it = m_remote.erase(it);
+		else
+			++it;
+	}
+	for (const QString &id : itemIds)
+		m_remote.insert(id, nowMs);
+	if (!itemIds.isEmpty())
+		emit changed();
+}
+
+bool PublishStatus::fromWebsite(const QString &itemId, qint64 nowMs) const
+{
+	const auto it = m_remote.constFind(itemId);
+	return it != m_remote.constEnd() && nowMs - it.value() <= kFromWebsiteMs;
+}
+
 Publisher::Publisher(Rundown *rd, Settings *settings, PublishStatus *status, QObject *parent)
 	: QObject(parent), m_rd(rd), m_settings(settings), m_status(status)
 {
@@ -68,7 +104,7 @@ void Publisher::run()
 	// A job for a destination that is gone or switched off is dropped.
 	for (auto it = m_jobs.begin(); it != m_jobs.end();) {
 		const int i = m_settings->indexOfId(it.key());
-		if (i < 0 || !m_settings->destinations[i].enabled || !m_settings->destinations[i].sendSchedule) {
+		if (i < 0 || !m_settings->destinations[i].enabled || !m_settings->destinations[i].sendSchedule || m_settings->destinations[i].twoWaySync) {
 			if (it->retry) { // a retry still waiting for a removed or switched off destination is cancelled now
 				it->retry->stop();
 				it->retry->deleteLater();
@@ -80,8 +116,8 @@ void Publisher::run()
 	}
 	const QString gen = generator();
 	for (const Destination &d : m_settings->destinations) {
-		if (!d.enabled || !d.sendSchedule || d.legacy)
-			continue;
+		if (!d.enabled || !d.sendSchedule || d.legacy || d.twoWaySync)
+			continue; // a two way sync destination gets the schedule through SyncService, never as a v1 window
 		Job &job = m_jobs[d.id];
 		if (job.retry)
 			job.retry->stop();
@@ -114,7 +150,7 @@ void Publisher::sendNext(const QString &destId)
 	if (di < 0 || !m_jobs.contains(destId))
 		return;
 	const Destination d = m_settings->destinations[di];
-	if (!d.enabled || !d.sendSchedule || d.legacy)
+	if (!d.enabled || !d.sendSchedule || d.legacy || d.twoWaySync)
 		return;
 	Job &job = m_jobs[destId];
 	if (job.next >= job.bodies.size())

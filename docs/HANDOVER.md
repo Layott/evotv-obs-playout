@@ -236,3 +236,59 @@ Findings and fixes (all on branch feature/publish-schedule, see the commit list 
   holds the DLL copied by hand from `build_x64/RelWithDebInfo` (the install script was not used; the sandbox refused its
   execution policy switch): copy `evotv-playout.dll` and `.pdb` to `obs-plugins/64bit` and `data/*` to
   `data/obs-plugins/evotv-playout` before every live test, or the test runs the old build.
+
+## Phase 2: media list and two-way sync, v0.3.0 (8 December 2026)
+
+Asked: backend inbox 41 and plugin inbox 13 (owner: the website sets the EPG, the plugin shares the names of the videos
+it can reach, the schedule changes on either side reach the other); finished and tested on the owner's "yes commit and
+make sure to thoroughly finish up and test" (plugin inbox 14). Branch `feature/two-way-sync`.
+
+What it is (operator words in README "Media list and two-way sync"):
+
+| Piece | Where | Notes |
+|---|---|---|
+| Shared folders, folder ids that survive remove and add | `Settings::sharedFolders`, `folderIdMemory`, `SettingsDialog::addFolder` | overlapping folders refused |
+| Library scan and send | `LibraryService`, `Sync::scanFolders`, `libraryPayload` | own pool, stoppable; `shutdown()` at EXIT and unload; lengths by Media Foundation, cached by path, size, mtime (`library-cache.json`); folder watcher (max 1000 dirs) + every 10 min; sends only when the fingerprint changed |
+| Two-way sync | `SyncService`, `Sync::mergeRemote`, `pendingChanges`, `applyPushReply` | pull every 10 s (full pull every 10 min or when the window moves), merge by latest change, then push in chunks of 500; push 1.5 s after an edit; state per destination in `sync-<id>.json` |
+| What is still to send | `pendingChanges` | derived from the Rundown against the saved state, so it survives restarts and offline spells |
+| Refusals | `SyncService::pushChunk`, `Sync::splitChunk` | a 422 on a chunk cuts it in halves until the culprit is alone (about 2 x log2(n) requests); it is kept in `refused` (named in the dock) until edited, or until the website takes a new media list (a scene it did not know yet) |
+| Order | `LibraryService::acceptedBy` | a push waits until the website has the media list with the current scenes ("Waiting for the media list to reach the website"), or sending it failed for good |
+| Moved out of the window | `Sync::reconcileFullPull`, `Rundown::forgetSynced` | after a complete full pull, a programme the website held, unchanged here, not in the pull, was moved away there: forgotten here without a tombstone, back at its new time when the window reaches it |
+| Edits into the past | `pendingChanges` | the past is not offered, except a programme the website holds (an edit that moved it before today is still sent) |
+| Dock | `PlayoutDock` | lines "Two-way sync" and "Media list"; rows "From website" (45 s), "Website file, not found on this PC", "Scene missing" |
+
+Fixed while finishing (8 December 2026): a running scan could outlive the DLL at OBS exit; one-at-a-time mode never
+ended after the first refusal (would meet the website's 60 per minute rate limit); refusals did not say which
+programme; the sync state never forgot programmes (now `pruneState`). After the independent review (same day): a live
+block pushed before its scene reached the website was refused for good (now the push waits for the media list, and a
+new list clears refusals); a refused chunk of 500 went one request per change (now halved); a failed length
+measurement was cached as 0 for good; a programme the website moved out of the window kept airing at its old time here;
+an edit moving a programme into the past was never sent; the state file could be saved before the schedule it
+describes (the schedule is now saved first when a cycle changed it).
+
+Found in the WEBSITE by the tests here, fixed on backend branch `fix/playout-phase2-followups`:
+1. `readLibrary` read folders, files and scenes on three pool connections: a read during a send listed files under a
+   bare folder id with no scenes. Now one repeatable read transaction (backend test `playout-library-snapshot`).
+2. **Add programme crashed Channel schedule every time** (the picker's empty `search=` was dropped by `apiGet`, the route
+   answered with the folder view, the dialog read `files.length`). Now `view=files`. This is broken on production until
+   that branch ships.
+3. Playout keys page and backend `docs/PLAYOUT-API.md` described the plugin set up wrongly ("both abilities",
+   "EVO TV tab").
+
+Proof (GATES G43 to G49): sync unit 163; mock live (`sync-test.mjs main`, `check.mjs sync-live sync-privacy`); the real
+server code run locally (`sync-real-test.mjs`, `check.mjs sync-real`, 21 of 21: library, push, pull, website programme
+aired green by colour, live switch, deletions both ways, offline round with conflicts in both directions, older edit
+refused, tombstones, guide, revoke). Chrome walk of the three website pages on the local server, desktop and 390 px,
+with the plugin running against it: map a file, add a file programme, add a live block, copy a day, hand a day back;
+each reached the plugin within one pull. Test aids: `tools/sync-real-test.mjs ui` keeps OBS open for such a walk
+(`stop` ends it, cleanup signs in again and says what it did); `tools/shot-obs.py` photographs only the portable OBS
+window (PrintWindow, no focus taken).
+
+Dock and Settings walked by eye later the same day (GATES G47, screenshots sync-71 to sync-76); it found the Settings
+dialog taller than a 1080 px screen (OK and Cancel off screen), now a scrolling form. Not proven: the office PC and its real library; a real evotv.co key (production
+was never written to); more than a few hundred files; OBS 32.
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,360,202 bytes,
+SHA-256 5A48DD12788BF360C8E09144987DB0AAFC244CA13630A36A1F9FEDC0B3BD3E17 (v0.3.0, after the review fixes and the Settings dialog fix).
+Shipping order: backend `fix/playout-phase2-followups` to production first (the editor crash), then the plugin PR, then
+the release with this zip. Both need the owner's word.

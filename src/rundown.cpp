@@ -198,7 +198,10 @@ bool Rundown::update(const Item &item)
 	if (i < 0)
 		return false;
 	QSet<QDate> days{dayOf(m_items[i].startMs), dayOf(item.startMs)};
+	const QString oldPath = m_items[i].path;
 	m_items[i] = item;
+	if (item.path != oldPath)
+		m_items[i].fileId.clear(); // another file: the website's id for the old one no longer applies
 	m_items[i].updatedAtMs = stamp(); // edited now
 	sortItems();
 	emitDays(days);
@@ -213,6 +216,77 @@ bool Rundown::learnFileLength(const QString &id, qint64 lengthMs)
 	m_items[i].fileLengthMs = lengthMs;
 	emitDays({dayOf(m_items[i].startMs)});
 	return true;
+}
+
+bool Rundown::resolveFile(const QString &id, const QString &path, qint64 fileLengthMs)
+{
+	const int i = indexOf(id);
+	if (i < 0 || m_items[i].kind != Item::File)
+		return false;
+	if (m_items[i].path == path && m_items[i].fileLengthMs == fileLengthMs)
+		return false;
+	m_items[i].path = path;
+	m_items[i].fileLengthMs = fileLengthMs;
+	emitDays({dayOf(m_items[i].startMs)});
+	return true;
+}
+
+void Rundown::upsertSynced(const Item &item)
+{
+	QSet<QDate> days{dayOf(item.startMs)};
+	const int i = indexOf(item.id);
+	if (i >= 0) {
+		days.insert(dayOf(m_items[i].startMs));
+		m_items[i] = item;
+		sortItems();
+	} else {
+		const auto pos = std::upper_bound(m_items.begin(), m_items.end(), item.startMs,
+						  [](qint64 v, const Item &it) { return v < it.startMs; });
+		m_items.insert(pos, item);
+	}
+	for (int k = m_tombstones.size() - 1; k >= 0; --k)
+		if (m_tombstones[k].id == item.id)
+			m_tombstones.removeAt(k);
+	emitDays(days);
+}
+
+bool Rundown::removeSynced(const QString &id, qint64 deletedAtMs)
+{
+	const int i = indexOf(id);
+	if (i < 0)
+		return false;
+	const QDate d = dayOf(m_items[i].startMs);
+	m_items.removeAt(i);
+	bool found = false;
+	for (Tombstone &t : m_tombstones)
+		if (t.id == id) {
+			t.deletedAtMs = deletedAtMs;
+			found = true;
+		}
+	if (!found)
+		m_tombstones.append({id, deletedAtMs});
+	purgeTombstones();
+	emitDays({d});
+	return true;
+}
+
+bool Rundown::forgetSynced(const QString &id)
+{
+	const int i = indexOf(id);
+	if (i < 0)
+		return false;
+	const QDate d = dayOf(m_items[i].startMs);
+	m_items.removeAt(i);
+	emitDays({d});
+	return true;
+}
+
+std::optional<Tombstone> Rundown::tombstoneOf(const QString &id) const
+{
+	for (const Tombstone &t : m_tombstones)
+		if (t.id == id)
+			return t;
+	return std::nullopt;
 }
 
 bool Rundown::remove(const QString &id)
@@ -548,6 +622,8 @@ QByteArray Rundown::toJson() const
 		o["title"] = it.title;
 		o["subtitle"] = it.subtitle;
 		o["updatedAt"] = isoUtc(it.updatedAtMs);
+		if (!it.fileId.isEmpty())
+			o["fileId"] = it.fileId;
 		arr.append(o);
 	}
 	QJsonArray tomb;
@@ -611,6 +687,7 @@ bool Rundown::fromJson(const QByteArray &data, QString *error, qint64 defaultUpd
 		it.fileLengthMs = qint64(o["fileLengthMs"].toDouble());
 		it.title = o["title"].toString();
 		it.subtitle = o["subtitle"].toString();
+		it.fileId = o["fileId"].toString();
 		const QString up = o["updatedAt"].toString();
 		it.updatedAtMs = (!up.isEmpty() && QDateTime::fromString(up, Qt::ISODateWithMs).isValid()) ? fromIso(up) : fallback;
 		if (it.id.isEmpty())

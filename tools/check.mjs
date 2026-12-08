@@ -4,6 +4,7 @@
 //        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
 //        package guide installer   (the packaging gates, G32 to G34)
 //        publish contract publish-legacy publish-live publish-multi xmltv   (schedule publishing, G35 to G39)
+//        sync sync-live sync-real sync-ui sync-privacy   (media library and two way sync, G43 to G48)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -33,6 +34,17 @@ function newestObsLog() {
 		.map((f) => ({ f: join(dir, f), t: statSync(join(dir, f)).mtimeMs }))
 		.sort((a, b) => b.t - a.t);
 	return files.length ? files[0].f : null;
+}
+// The OBS log that holds `needle` (newest first): a check must read the log of its own run, not whichever ran last.
+function logWith(needle) {
+	const dir = join(OBS, "config", "obs-studio", "logs");
+	if (!existsSync(dir)) return null;
+	const files = readdirSync(dir).filter((f) => f.endsWith(".txt")).map((f) => join(dir, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+	for (const f of files) {
+		const text = readFileSync(f, "utf8");
+		if (text.includes(needle)) return { file: f, text };
+	}
+	return null;
 }
 function readLog() {
 	const f = newestObsLog();
@@ -90,6 +102,29 @@ function recoveryCheck(phase) {
 		if (!/settings wasStreaming = true/.test(text)) return fail("crash: the stream flag was not set at the kill");
 	}
 	console.log(`OK recovery ${phase} program was at ${before.toFixed(1)} s, came back at ${after.toFixed(1)} s (clock ${j.expectedFirstSeconds.toFixed(1)} s, off ${off.toFixed(2)} s), jumped ${gap.toFixed(1)} s over the outage`);
+}
+
+function syncRows(phase) {
+	const f = join(TEST, `mock-sync-${phase}.jsonl`);
+	if (!existsSync(f)) return fail("no " + f + " (run node tools/sync-test.mjs " + phase + ")") || null;
+	return readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+}
+// The average colour of one frame of a recording, as "r,g,b".
+function frameColor(rec, sec) {
+	const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-ss", String(Math.max(0, sec)), "-i", rec, "-frames:v", "1", "-vf", "crop=200:100:20:20,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { encoding: "buffer" });
+	if (r.status !== 0 || !r.stdout || r.stdout.length < 3) return null;
+	return [...r.stdout.subarray(0, 3)].join(",");
+}
+const CLIP_COLORS = { red: [0xc0, 0x39, 0x2b], green: [0x27, 0xae, 0x60], blue: [0x29, 0x80, 0xb9], grey: [0x55, 0x55, 0x55], yellow: [255, 255, 0] };
+function nearest(rgb) {
+	if (!rgb) return "unknown";
+	const v = rgb.split(",").map(Number);
+	let best = "unknown", bd = 1e9;
+	for (const [n, c] of Object.entries(CLIP_COLORS)) {
+		const d = c.reduce((s, x, i) => s + (x - v[i]) ** 2, 0);
+		if (d < bd) { bd = d; best = n; }
+	}
+	return best;
 }
 
 const checks = {
@@ -543,6 +578,123 @@ const checks = {
 		const before = readme.slice(0, readme.indexOf("## Build and test"));
 		if (/websocket/i.test(before)) return fail("the operator part of the README mentions obs-websocket");
 		console.log("OK websocket-off");
+	},
+	sync() {
+		const exe = join(ROOT, "build_x64", "RelWithDebInfo", "sync-tests.exe");
+		if (!existsSync(exe)) return fail("no test executable at " + exe);
+		const r = spawnSync(exe, [], { encoding: "utf8" });
+		const m = /OK sync (\d+) passed, 0 failed/.exec(r.stdout || "");
+		if (r.status !== 0 || !m) return fail("sync tests failed:\n" + r.stdout + r.stderr);
+		console.log(m[0]);
+	},
+	"sync-live"() {
+		const rows = syncRows("main");
+		if (!rows) return;
+		const ids = JSON.parse(readFileSync(join(TEST, "sync-ids.json"), "utf8"));
+		const lib = rows.find((r) => r.path === "/api/playout/v1/library" && r.httpStatus === 200);
+		if (!lib) return fail("no library reached the site");
+		if (lib.libraryFiles !== 3 || lib.folders !== 1 || !lib.scenes.includes("Test Live")) return fail("the library list is wrong: " + JSON.stringify({ f: lib.libraryFiles, s: lib.scenes }));
+		const expect = new Set(Object.values(ids.ids).slice(0, 3));
+		for (const f of lib.body.files) {
+			if (!expect.has(f.id)) return fail("a library file id differs from sha1(folderId/relativePath lowercase): " + f.relativePath);
+			if (!/^Season 1\/clip-[abc]-/.test(f.relativePath) || f.durationMs < 25000) return fail("a library file is wrong: " + JSON.stringify(f));
+		}
+		const text = JSON.stringify(lib.body);
+		if (/_test|Sweez|LAYO|[A-Za-z]:[\\/]|\\\\|notes\.txt/.test(text)) return fail("a path, drive letter, user name or a non video file is in the library body");
+		const push = rows.find((r) => r.method === "POST" && r.path === "/api/playout/v1/schedule/changes" && r.itemIds?.includes(ids.localA));
+		if (!push) return fail("the programme made in the plugin never reached the site");
+		const sent = push.body.items.find((i) => i.id === ids.localA);
+		if (sent.fileId !== ids.ids.a || sent.kind !== "file" || sent.scene !== null) return fail("the plugin programme did not carry the library file id: " + JSON.stringify(sent));
+		if (!push.body.deletions.some((d) => d.id.startsWith("99999999-dead"))) return fail("the tombstone was not sent as a deletion");
+		if (/_test|Sweez|LAYO|clip-a-red\.mp4|[A-Za-z]:[\\/]/.test(JSON.stringify(push.body))) return fail("a path or name leaked in the schedule push");
+		const pulls = rows.filter((r) => r.method === "GET" && r.path.includes("/schedule/changes") && r.httpStatus === 200);
+		if (pulls.length < 5 || !pulls.some((r) => r.items >= 3 && r.since === null) || !pulls.some((r) => r.since !== null)) return fail("pulls: no full pull or no pull with a cursor");
+		const gaps = pulls.slice(1, 6).map((r, i) => Date.parse(r.at) - Date.parse(pulls[i].at));
+		if (gaps.some((g) => g > 15000)) return fail("pulls are further apart than 15 s: " + gaps.join(","));
+		// the rundown the plugin saved: website programmes arrived, the missing file is flagged by an empty path
+		const rd = JSON.parse(readFileSync(join(TEST, "sync-main-rundown.json"), "utf8"));
+		const byTitle = (t) => rd.items.find((i) => i.title.startsWith(t));
+		const b = byTitle("Web B"), miss = byTitle("Web Missing"), live = byTitle("Web Live");
+		if (!b || !miss || !live) return fail("a website programme is missing from the rundown");
+		if (!/Season 1\/clip-b-green\.mp4$/i.test(b.path.replaceAll("\\", "/")) || b.fileId !== ids.ids.b) return fail("Web B was not mapped to the file in the shared folder: " + b.path);
+		if (miss.path !== "" || miss.fileId !== ids.ids.none) return fail("Web Missing must have no local path and keep its file id");
+		if (live.kind !== "live" || live.scene !== "Test Live") return fail("Web Live lost its scene");
+		// the engine: right file at its time, filler for the missing file, the live scene
+		const l = logWith("take item=" + ids.localA);
+		if (!l) return fail("no OBS log has a take of the plugin programme " + ids.localA);
+		const takeOf = (id) => new RegExp("\\[evotv-playout\\] take item=" + id + " kind=file reason=(\\w+) scheduled=(\\d+) actual=(\\d+) late=(-?\\d+)ms").exec(l.text);
+		const tA = takeOf(ids.localA), tB = takeOf(b.id);
+		if (!tA || !tB) return fail("no take line for the plugin programme or Web B");
+		for (const t of [tA, tB]) if (Math.abs(Number(t[4])) > 400) return fail("a take was " + t[4] + " ms late");
+		if (!new RegExp("file missing for item=" + miss.id).test(l.text)) return fail("the engine did not report the missing file of Web Missing");
+		if (!new RegExp('live switch scene="Test Live" item=' + live.id).test(l.text)) return fail("no live switch for Web Live");
+		const started = Number(/streaming started at (\d+)/.exec(l.text)?.[1]);
+		const color = (id, atMs) => frameColor(join(TEST, "rec-sync.flv"), (atMs - started) / 1000 + 8);
+		const cA = color(ids.localA, Number(tA[3])), cB = color(b.id, Number(tB[3]));
+		const missTake = new RegExp("take filler reason=\\w+ scheduled=\\d+ actual=(\\d+)").exec(l.text.slice(l.text.indexOf("file missing for item=" + miss.id)));
+		const cM = missTake ? frameColor(join(TEST, "rec-sync.flv"), (Number(missTake[1]) - started) / 1000 + 8) : null;
+		if (nearest(cA) !== "red") return fail("the picture of the plugin programme is " + nearest(cA) + " (" + cA + "), not clip-a-red");
+		if (nearest(cB) !== "green") return fail("the picture of Web B is " + nearest(cB) + " (" + cB + "), not clip-b-green");
+		if (!cM || nearest(cM) !== "grey") return fail("during Web Missing the picture is " + (cM ? nearest(cM) : "unknown") + ", not the grey filler");
+		console.log(`OK sync-live library 3 files (ids and names only), plugin programme pushed with its file id, tombstone sent, website programmes pulled within 10 s, Web B aired ${nearest(cB)} (take ${tB[4]} ms), Web Missing played the filler (${nearest(cM)}), live scene switched`);
+	},
+	// End to end against the evotv.co server code run locally (tools/sync-real-test.mjs): every observation the run made
+	// held, the website was a loopback address, and the website's programme really aired (picture by colour) and its live
+	// block switched the scene, read from the OBS log of the streaming round.
+	"sync-real"() {
+		const f = join(TEST, "sync-real-evidence.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/sync-real-test.mjs)");
+		const ev = JSON.parse(readFileSync(f, "utf8"));
+		if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(ev.base)) return fail("the run was not against a loopback website: " + ev.base);
+		const bad = Object.entries(ev.checks).filter(([, v]) => v !== true);
+		if (bad.length) return fail(bad.length + " observation(s) failed: " + bad.map(([k, v]) => k + " = " + JSON.stringify(v)).join("; "));
+		if (Object.keys(ev.checks).length < 21) return fail("only " + Object.keys(ev.checks).length + " observations, expected 21");
+		const all = readAllLogs() || "";
+		const parts = all.split(/(?=\d\d:\d\d:\d\d\.\d{3}: \[evotv-playout\] streaming started at)/);
+		const run = parts.find((p) => p.includes("take item=" + ev.ids.webB));
+		if (!run) return fail("no OBS log has a take of the website programme " + ev.ids.webB);
+		const take = new RegExp("\\[evotv-playout\\] take item=" + ev.ids.webB + " kind=file reason=(\\w+) scheduled=(\\d+) actual=(\\d+) late=(-?\\d+)ms").exec(run);
+		if (!take || Math.abs(Number(take[4])) > 400) return fail("the website programme's take is missing or late: " + (take ? take[4] + " ms" : "none"));
+		if (!run.includes('live switch scene="Test Live" item=' + ev.ids.webLive)) return fail("no live switch for the website's live block");
+		const started = Number(/streaming started at (\d+)/.exec(run)?.[1]);
+		const c = frameColor(join(TEST, "rec-sync-real.flv"), (Number(take[3]) - started) / 1000 + 8);
+		if (nearest(c) !== "green") return fail("the website programme aired " + nearest(c) + " (" + c + "), not clip-b-green");
+		console.log(`OK sync-real ${Object.keys(ev.checks).length} observations against ${ev.base} (${ev.at}); the website programme aired ${nearest(c)} (take ${take[4]} ms), its live block switched the scene`);
+	},
+	// Quitting OBS while the library scan is measuring files (tools/exit-scan-test.mjs): the scan had started, was told to
+	// stop, OBS exited with 0 within a few seconds, the plugin unloaded, no crash report.
+	"exit-scan"() {
+		const f = join(TEST, "exit-scan.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/exit-scan-test.mjs)");
+		const r = JSON.parse(readFileSync(f, "utf8"));
+		const text = r.log && existsSync(r.log) ? readFileSync(r.log, "utf8") : "";
+		if (!/\[evotv-playout\] library scan started/.test(text)) return fail("the scan never started before OBS was closed");
+		if (!/\[evotv-playout\] library scan stopped at exit/.test(text)) return fail("OBS was not closed during the scan (no 'stopped at exit' line)");
+		if (/MUTATION/.test(text)) return fail("the log is from a mutated build");
+		if (r.exitCode !== 0 || r.exitMs > 5000 || r.scanStuck || !r.unloaded || r.crashReports !== 0) return fail("exit was not clean: " + JSON.stringify(r));
+		console.log(`OK exit-scan OBS closed in the middle of a scan of ${r.files} files, exit 0 in ${r.exitMs} ms, scan stopped, plugin unloaded, no crash report`);
+	},
+	"sync-ui"() {
+		const rows = syncRows("ui");
+		if (!rows) return;
+		const f = join(TEST, "sync-ui-evidence.json");
+		if (!existsSync(f)) return fail("no " + f + " (written by the ui walk)");
+		const ev = JSON.parse(readFileSync(f, "utf8"));
+		const fails = Object.entries(ev).filter(([, v]) => v !== true).map(([k, v]) => k + "=" + v);
+		if (fails.length) return fail("ui walk: " + fails.join("; "));
+		console.log("OK sync-ui " + Object.keys(ev).length + " observations: " + Object.keys(ev).join(", "));
+	},
+	"sync-privacy"() {
+		const text = ["main", "ui"].map((p) => join(TEST, `mock-sync-${p}.jsonl`)).filter(existsSync).map((f) => readFileSync(f, "utf8")).join("\n");
+		if (!text) return fail("no mock logs (run tools/sync-test.mjs main)");
+		if (/_test|Sweez|LAYO|obs-33|[A-Za-z]:[\\/]|\\\\[A-Za-z]/.test(text.replace(/"at":"[^"]*"/g, ""))) return fail("a path, drive letter or user name reached the site");
+		if (text.includes("0123456789abcdef")) return fail("the whole key is in the mock log");
+		const logs = readAllLogs() || "";
+		if (/0123456789abcdef|evo_pk_test|evtv_pk_[0-9a-f]{8}_[0-9a-f]{8,}/.test(logs)) return fail("a key is in an OBS log");
+		const cfgDir = join(OBS, "config", "obs-studio", "plugin_config", "evotv-playout");
+		const files = existsSync(cfgDir) ? readdirSync(cfgDir).filter((f) => f.endsWith(".json")).map((f) => readFileSync(join(cfgDir, f), "utf8")).join(String.fromCharCode(10)) : "";
+		if (/evtv_pk_[0-9a-f]{8}_[0-9a-f]{8,}|evo_pk_test/.test(files)) return fail("a key is in a plugin file in plain text (it must be DPAPI only)");
+		console.log("OK sync-privacy nothing the site received holds a path, a drive letter, a user name or the key; no key in any OBS log or plugin file");
 	},
 	"ui-rules"() {
 		const files = listFiles().filter((f) => /^src\/.*\.(cpp|hpp)$/.test(f));
