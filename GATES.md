@@ -16,7 +16,7 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
 - [x] G3: Rundown unit tests pass (copy day, copy range, chain, overlaps, itemAt, JSON round trip, time zone)
   CHECK: node tools/check.mjs unit
   EXPECT: /OK unit \d+ passed, 0 failed/
-  EVIDENCE: OK unit 518 passed, 0 failed (was 218; 300 new for week, month, repeat until, summaries in three zones and DST)
+  EVIDENCE: OK unit 552 passed, 0 failed (was 218; 300 new for week, month, repeat until, summaries in three zones and DST; 34 more in the 8 December review: copy previews, 6000 item scale)
 
 - [x] G4: No em or en dash anywhere in the repo's own files
   CHECK: node tools/check.mjs dashes
@@ -91,7 +91,7 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
 - [x] G20: Calendar: Month and Week tabs, item count, first start and last end, gaps over a threshold, overlap and missing-file warnings, click a day opens it in the day list, previous and next, today by fill, no grid lines
   CHECK: node tools/check.mjs unit ui-rules
   EXPECT: /OK unit \d+ passed, 0 failed/
-  EVIDENCE: unit tests cover itemsInRange and summarize (gaps, threshold "at least", overlap, no length, half open range). Walked by hand in portable OBS 33.0.3 on 8 December: docs/screenshots 44 (month: item count, first start to last end, orange dots for gaps and overlap, red dot for the missing file on the 11th, today as a solid filled cell, no lines), 47 (week: one row per day with count, times, "2 gap(s), longest 5h30", "overlap", "1 file(s) missing", "Nothing scheduled"), 46 (clicking the 11th in the week opens it in the day list, which shows "File missing"). Screenshots 28 and 29 are the first, narrower layout. Previous and Next month or week and the gap threshold box were not pressed in the final layout (they are plain buttons wired to the same refresh)
+  EVIDENCE: unit tests cover itemsInRange and summarize (gaps, threshold "at least", overlap, no length, half open range). Walked by hand in portable OBS 33.0.3 on 8 December: docs/screenshots 44 (month: item count, first start to last end, orange dots for gaps and overlap, red dot for the missing file on the 11th, today as a solid filled cell, no lines), 47 (week: one row per day with count, times, "2 gap(s), longest 5h30", "overlap", "1 file(s) missing", "Nothing scheduled"), 46 (clicking the 11th in the week opens it in the day list, which shows "File missing"). Screenshots 28 and 29 are the first, narrower layout. Review of 8 December: Previous and Next month and week, Today, the gap threshold box (600 min removed the dots) and a click on a day were all PRESSED in the final layout, docs/screenshots 48 to 53; a 6000 item rundown builds in 72 ms and ten month grids refresh in 13 ms (unit scale test)
 
 - [x] G21: Recovery, a stream stopped for 2 minutes mid item and started again: the program kept following the clock
   CHECK: node tools/check.mjs recovery-stop
@@ -117,5 +117,34 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
   CHECK: node tools/check.mjs studio
   EXPECT: /OK studio/
   EVIDENCE: tools/studio-test.mjs 16 of 16 steps passed (preview moved off the playout scene three times, program follows the schedule, pixel colours blue / purple / yellow / blue / blue at the scheduled moments, blackdetect clean after the first 3 s apart from the 0.6 s OBS blanks while swapping a collection). Before the fix, measured on the same schedule with the code of commit 9e2e7f5: black for 46 to 47 s at a cold start and black for 61 s after a Transition with the playout scene in the preview. Frames: docs/screenshots 39 to 43. Root cause and consequences: README "Known limits"
+
+
+- [x] G26: obs-websocket is used only by test tools, only in the portable OBS config, with a random password, and is off again afterwards; nothing shipped mentions it
+  CHECK: node tools/check.mjs websocket-off
+  EXPECT: OK websocket-off
+  EVIDENCE: OK websocket-off. Review of 8 December found it ON with NO password in the portable config (port 4455), switched it off, and put the switching in tools/portable-ws.mjs (password on, off at the end, on exit and on Ctrl+C). The check fails while it is on and fails if src, data, install script or the operator part of the README mention it
+
+- [x] G27: Crash restart cannot loop: after 3 restarts in a row that did not stay up 10 minutes the plugin stops restarting and says so; a stopped stream, a setting off and automation off never restart
+  CHECK: node tools/check.mjs streak
+  EXPECT: /OK streak/
+  EVIDENCE: OK streak (tools/small-tests.mjs streak, 4 OBS runs): streak 2 tried (restart 3 in a row), streak 3 refused ("not restarting the stream: 3 restarts in a row did not stay up for 10 minutes", non-modal message box, OBS closed cleanly with it open), setting off silent, automation off "not restarting the stream: automation is off". recovery-crash re-run after the change: OK, back at the clock within 0.6 s
+
+- [x] G28: Startup shortcut: only while the setting is ticked, removed when unticked, per user, no admin, --disable-shutdown-check documented, --startstreaming only while automation is on
+  CHECK: node tools/check.mjs startup
+  EXPECT: /OK startup/
+  EVIDENCE: OK startup incl. run 4 (automation off, arguments "--disable-shutdown-check" only). Settings dialog pressed in portable OBS 33.0.3 with EVOTV_STARTUP_DIR redirected: ticking wrote the .lnk in _test/startup-temp (read back: has --disable-shutdown-check, no --startstreaming with automation off), unticking removed it, the real Startup folder has no EVO TV file. Dialog help text and README now explain the flag
+
+- [x] G29: Copy day, range, week and month count what they will do before writing (nothing changed by the count) and ask for confirmation when they remove items or write 100 or more
+  CHECK: node tools/check.mjs unit
+  EXPECT: /OK unit \d+ passed, 0 failed/
+  EVIDENCE: unit tests for CopyPreview (counts equal the real copy, no signal, nothing written). Pressed in portable OBS: Copy week Replace over 4 weeks showed "This writes 108 item(s) on 24 day(s), over 4 week(s). Replace removes 112 item(s) ... There is no undo. Continue?" (docs/screenshots/54); No changed nothing
+
+- [x] G30: In and Out: In at or past the end of the file and Out before In are refused in Edit and Add files; the file length is read again in Edit and measured once per take on air
+  EVIDENCE: Edit with In 00:00:31 on a 30 s file: orange hint and OK refused (docs/screenshots/55). Edit no longer rewrites a slot the operator set longer than the file (found while pressing it: opening Edit on an item with no stored length shortened its 1 h slot to the file length). Engine log "file length learned" / "file length differs" seen live (studio-extra log). live-test main (11 takes, worst 26 ms late, 2 held at the in point), resume and no black frames re-run after the changes: OK
+
+- [x] G31: Studio Mode: switched on while automation runs, T-bar, and an operator who turns automation off
+  CHECK: node tools/check.mjs studio-extra
+  EXPECT: /OK studio-extra/
+  EVIDENCE: OK studio-extra 11 steps (websocket): Studio Mode on while automation runs keeps the playout scene on program and parks the preview, T-bar halfway and back changes nothing, selecting the playout scene in the preview is moved away, no black frames. Pressed in the UI: automation on + Studio Mode: preview stays on Test Live (docs/screenshots/56); automation off: selecting the playout scene in the preview is left alone (57). NOT proven: a real mouse drag of the T-bar (a full pull through obs-websocket left program unchanged)
 
 ABANDON: G16 backend copy of the rundown is outside this plugin brief, not started

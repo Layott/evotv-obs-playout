@@ -23,6 +23,8 @@
 OBS_DECLARE_MODULE()
 
 namespace {
+constexpr int kMaxCrashStreak = 3; // restarts after an unclean stop in a row before the plugin gives up
+constexpr int kStableMinutes = 10; // streaming this long counts as "stayed up"
 struct Plugin {
 	Settings settings;
 	Rundown *rundown = nullptr;
@@ -34,6 +36,7 @@ struct Plugin {
 	bool recovering = false;          // we are starting the stream again after such a stop
 	int recoverTries = 0;
 	QTimer *recoverTimer = nullptr;
+	QTimer *stableTimer = nullptr; // streaming stayed up long enough: the crash streak is over
 	QTimer *saveTimer = nullptr;
 	QString rundownPath, settingsPath;
 	bool dockMade = false;
@@ -110,7 +113,8 @@ void applyStartupShortcut()
 		return;
 	const bool dry = qEnvironmentVariableIntValue("EVOTV_STARTUP_DRYRUN") != 0;
 	QString what;
-	const bool ok = StartupShortcut::apply(g->settings.startWithWindows, g->settings.restartAfterCrash, dry, &what);
+	// --startstreaming only while automation is on: with automation off nothing would be on air.
+	const bool ok = StartupShortcut::apply(g->settings.startWithWindows, g->settings.restartAfterCrash && g->settings.automation, dry, &what);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[evotv-playout] %s", what.toUtf8().constData());
 }
 
@@ -137,7 +141,12 @@ void recoverStreamingTick()
 		g->recovering = false;
 		return;
 	}
-	blog(LOG_INFO, "[evotv-playout] restarting the stream after an unclean stop (try %d)", g->recoverTries);
+	if (g->recoverTries == 1) { // count one restart per unclean stop, however many tries the network needs
+		g->settings.crashStreak++;
+		saveSettings();
+	}
+	blog(LOG_INFO, "[evotv-playout] restarting the stream after an unclean stop (try %d, restart %d in a row)", g->recoverTries,
+	     g->settings.crashStreak);
 	obs_frontend_streaming_start();
 	g->recoverTimer->start(15000);
 }
@@ -180,9 +189,25 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		g->clock->start();
 		if (g->endedWhileStreaming && g->settings.restartAfterCrash) {
 			blog(LOG_INFO, "[evotv-playout] the last session ended while streaming (no clean stop)");
-			g->recovering = true;
-			g->recoverTries = 0;
-			g->recoverTimer->start(2000); // let the first take settle, then start streaming
+			if (g->settings.crashStreak >= kMaxCrashStreak) {
+				// OBS keeps dying within minutes of streaming: do not start it again and again.
+				blog(LOG_WARNING, "[evotv-playout] not restarting the stream: %d restarts in a row did not stay up for %d minutes",
+				     g->settings.crashStreak, kStableMinutes);
+				auto *box = new QMessageBox(QMessageBox::Warning, "EVO TV Playout",
+							    QString("OBS stopped while streaming %1 times in a row without staying up for %2 minutes, so the "
+								    "stream was not started again by itself.\n\nCheck the OBS log, then start streaming by hand. "
+								    "The counter resets once streaming has stayed up for %2 minutes or you stop it yourself.")
+								    .arg(g->settings.crashStreak)
+								    .arg(kStableMinutes),
+							    QMessageBox::Ok, g->dock);
+				box->setAttribute(Qt::WA_DeleteOnClose);
+				box->setWindowModality(Qt::NonModal); // never blocks OBS from closing
+				box->show();
+			} else {
+				g->recovering = true;
+				g->recoverTries = 0;
+				g->recoverTimer->start(2000); // let the first take settle, then start streaming
+			}
 		}
 		break;
 	case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
@@ -197,13 +222,16 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		g->recoverTimer->stop();
 		g->settings.wasStreaming = true; // cleared again by a clean stop or exit
 		saveSettings();
+		g->stableTimer->start(kStableMinutes * 60 * 1000);
 		blog(LOG_INFO, "[evotv-playout] streaming started at %lld", static_cast<long long>(QDateTime::currentMSecsSinceEpoch()));
 		g->engine->onStreamingStarted();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
 		// A failed start while we are recovering must not forget that the stream should be on.
+		g->stableTimer->stop();
 		if (!g->recovering) {
 			g->settings.wasStreaming = false;
+			g->settings.crashStreak = 0; // the operator stopped it: a fresh start
 			saveSettings();
 		}
 		blog(LOG_INFO, "[evotv-playout] streaming stopped at %lld", static_cast<long long>(QDateTime::currentMSecsSinceEpoch()));
@@ -215,6 +243,8 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		g->engine->shutdown();
 		saveRundown();
 		g->settings.wasStreaming = false; // a clean exit: not a crash
+		g->settings.crashStreak = 0;
+		g->stableTimer->stop();
 		g->recovering = false;
 		saveSettings();
 		break;
@@ -240,6 +270,14 @@ bool obs_module_load(void)
 	g->recoverTimer = new QTimer;
 	g->recoverTimer->setSingleShot(true);
 	QObject::connect(g->recoverTimer, &QTimer::timeout, [] { recoverStreamingTick(); });
+	g->stableTimer = new QTimer;
+	g->stableTimer->setSingleShot(true);
+	QObject::connect(g->stableTimer, &QTimer::timeout, [] {
+		if (g->settings.crashStreak != 0) {
+			g->settings.crashStreak = 0;
+			saveSettings();
+		}
+	});
 	g->nowAiring = new NowAiring(&g->settings);
 	g->engine = new PlayoutEngine(g->rundown, &g->settings, g->nowAiring);
 
@@ -251,6 +289,8 @@ bool obs_module_load(void)
 	QObject::connect(g->engine, &PlayoutEngine::automationChanged, g->engine, [](bool on) {
 		g->settings.automation = on;
 		g->settings.save(g->settingsPath);
+		if (g->settings.startWithWindows)
+			applyStartupShortcut(); // the shortcut's --startstreaming follows the automation switch
 	});
 
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);

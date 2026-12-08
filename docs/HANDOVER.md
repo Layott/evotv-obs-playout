@@ -116,11 +116,29 @@ Wrong turns, kept so nobody repeats them:
 - The `unit` check names, the `resume` check now reads the newest OBS log only (it used to read all of
   them, so one old failing run made it fail forever); `nowairing` ignores the HEAD clock-check requests.
 
-Proof tools: `tools/recovery-test.mjs stop|crash`, `tools/small-tests.mjs clock|startup`,
-`tools/studio-test.mjs`, `tools/seed-calendar.mjs` + `tools/ui-launch.mjs`. They use obs-websocket of the
-portable OBS (port 4455, no password, enabled in the portable config only).
+Proof tools: `tools/recovery-test.mjs stop|crash`, `tools/small-tests.mjs clock|startup|streak`,
+`tools/studio-test.mjs`, `tools/studio-extra.mjs`, `tools/seed-calendar.mjs` + `tools/ui-launch.mjs`. The
+recovery and Studio Mode ones use obs-websocket of the portable OBS only, through `tools/portable-ws.mjs`:
+it writes the portable config with a fresh random password (auth on) before OBS starts and switches the
+server off again when the test ends, on exit and on Ctrl+C. Review of 8 December 2026: the first version
+had left it ON with NO password in the portable config (found and switched off); `node tools/check.mjs
+websocket-off` now fails while it is on and fails if any shipped file (src, data, install script) or the
+operator part of the README mentions it. The websocket is a test aid and is never to be enabled on the
+streaming PC.
 
-Not proven: the Startup shortcut was never written to the real Startup folder; the clock check was only run
+## Review of rows 4 to 8 (8 December 2026, reviewer session)
+
+Findings and fixes are in the PR #1 comment. Short list: crash loop guard (`Settings::crashStreak`, 3
+restarts in a row that did not stay up 10 minutes, then it stops and says so); the startup shortcut only
+carries `--startstreaming` while Automation is on (and is rewritten when Automation changes); every copy
+that removes or writes 100 items or more is counted first (`CopyPreview`, no change made) and confirmed;
+Edit refuses In at or after Out, Add files refuses Out past the end and In at or after Out; Edit re-reads
+the file length; the engine measures the file on air once per take and corrects a stale stored length;
+clock check only for http and https; calendar file checks only while the tab is showing;
+`Rundown::add` inserts in place (6000 adds took 4.3 s, now 70 ms); stale 1.5 s timers after a scene
+collection swap no longer decrement the new sources.
+
+Not proven (see also the review section above): the Startup shortcut was never written to the real Startup folder; the clock check was only run
 against local servers; Studio Mode with Duplicate Scene switched off by the operator, the T-bar, and
 switching Studio Mode on while Automation runs; Copy month applied through the UI (previewed only; unit
 tested); Previous and Next in the calendar in its final layout; OBS 32; a real power cut.

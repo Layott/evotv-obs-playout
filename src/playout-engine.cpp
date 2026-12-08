@@ -77,6 +77,7 @@ void PlayoutEngine::suspend()
 	m_seek.active = false;
 	m_onLayer = LayerNone;
 	m_programIsElsewhere = false;
+	++m_epoch;
 }
 
 // With automation off our three players must not show or play: a collection saved with a layer
@@ -393,6 +394,7 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 	m_itemId = item.id;
 	m_takeAt = now;
 	m_kicks = 0;
+	m_lenChecked = false;
 	const qint64 offset = std::max<qint64>(0, now - item.startMs);
 	const qint64 sched = (reason == "boundary") ? m_rd->lastBoundaryAtOrBefore(now) : now;
 	const qint64 sc = sched >= 0 ? sched : now;
@@ -527,6 +529,7 @@ void PlayoutEngine::tick()
 	}
 	keepPreviewOffPlayout(); // Studio Mode only: cheap when it is off
 	ensurePlaying(now);
+	checkFileLength(now);
 	checkSeek(now);
 	preload(now);
 	prerollTick(now);
@@ -566,6 +569,40 @@ void PlayoutEngine::ensurePlaying(qint64 now)
 		m_seek.active = true; // seek again once it plays
 		m_seek.polls = 0;
 	}
+}
+
+// Once per take, compare what OBS reads from the file on air with the length stored when it was added.
+// A file replaced on disk keeps its old stored length, which would move the end of the item. The stored
+// length is corrected (through the rundown, on the next turn of the event loop) and the log says so.
+void PlayoutEngine::checkFileLength(qint64 now)
+{
+	if (m_lenChecked || m_mode != Mode::File || m_onLayer == LayerNone || m_itemId.isEmpty() || now - m_takeAt < 1500)
+		return;
+	qint64 md = -1;
+	obs_media_state st = OBS_MEDIA_STATE_NONE;
+	withLayer(m_onLayer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		st = obs_source_media_get_state(src);
+		md = obs_source_media_get_duration(src);
+	});
+	if (st != OBS_MEDIA_STATE_PLAYING || md <= 0)
+		return;
+	m_lenChecked = true;
+	const auto it = m_rd->find(m_itemId);
+	if (!it || it->kind != Item::File || std::llabs(md - it->fileLengthMs) <= 1500)
+		return;
+	if (it->fileLengthMs <= 0)
+		blog(LOG_INFO, "[evotv-playout] file length learned item=%s length=%lld", m_itemId.toUtf8().constData(), ll(md));
+	else
+		blog(LOG_WARNING, "[evotv-playout] file length differs item=%s stored=%lld now=%lld, using the file's length",
+		     m_itemId.toUtf8().constData(), ll(it->fileLengthMs), ll(md));
+	const QString id = m_itemId;
+	QTimer::singleShot(0, this, [this, id, md]() {
+		auto cur = m_rd->find(id);
+		if (cur && cur->kind == Item::File) {
+			cur->fileLengthMs = md;
+			m_rd->update(*cur);
+		}
+	});
 }
 
 void PlayoutEngine::checkSeek(qint64 now)
@@ -620,8 +657,9 @@ bool PlayoutEngine::takePreroll(Layer in)
 			obs_source_media_play_pause(src, false);
 	});
 	// Our extra "active" hold is released once the scene switch has made it truly active.
-	QTimer::singleShot(1500, this, [this, in]() {
-		if (m_down || m_suspended)
+	const int epoch = m_epoch;
+	QTimer::singleShot(1500, this, [this, in, epoch]() {
+		if (m_down || m_suspended || epoch != m_epoch) // the sources it counted were swapped out meanwhile
 			return;
 		withLayer(in, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) { obs_source_dec_active(src); });
 	});
@@ -844,6 +882,7 @@ void PlayoutEngine::start()
 void PlayoutEngine::stop()
 {
 	cancelPreroll();
+	++m_epoch;
 	m_on = false;
 	m_housekeeping.stop();
 	m_precise.stop();

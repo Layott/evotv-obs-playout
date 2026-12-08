@@ -14,6 +14,7 @@ struct Settings {
 	bool restartAfterCrash = true;  // start streaming again when OBS was streaming at an unclean stop
 	bool startWithWindows = false;  // per-user Startup shortcut to the OBS that loaded the plugin
 	bool wasStreaming = false;      // set when streaming starts, cleared by a clean stop or exit
+	int crashStreak = 0;            // restarts after an unclean stop that did not stay up for 10 minutes
 	// Calendar: a gap between two items counts when it lasts at least this many minutes
 	int gapMinutes = 5;
 

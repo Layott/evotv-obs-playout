@@ -154,8 +154,10 @@ QString Rundown::add(Item item)
 {
 	if (item.id.isEmpty())
 		item.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-	m_items.append(item);
-	sortItems();
+	// Keep the list sorted by start (equal starts stay in the order they were added) without sorting it all again.
+	const auto pos = std::upper_bound(m_items.begin(), m_items.end(), item.startMs,
+					  [](qint64 v, const Item &i) { return v < i.startMs; });
+	m_items.insert(pos, item);
 	emitDays({dayOf(item.startMs)});
 	return item.id;
 }
@@ -231,9 +233,9 @@ int Rundown::chainFrom(const QString &id)
 	return moved;
 }
 
-int Rundown::copyDay(const QDate &from, const QList<QDate> &targets, CopyMode mode)
+int Rundown::copyDay(const QDate &from, const QList<QDate> &targets, CopyMode mode, CopyPreview *preview)
 {
-	return copyRange(from, QTime(0, 0), QTime(0, 0), targets, std::nullopt, mode);
+	return copyRange(from, QTime(0, 0), QTime(0, 0), targets, std::nullopt, mode, preview);
 }
 
 void Rundown::planClear(Plan &p, qint64 a, qint64 b) const
@@ -262,8 +264,17 @@ void Rundown::planShift(Plan &p, const QList<Item> &source, qint64 dayShift, qin
 	}
 }
 
-int Rundown::commit(Plan &p)
+int Rundown::commit(Plan &p, CopyPreview *preview)
 {
+	if (preview) { // a count only: nothing is written, nothing is signalled
+		QSet<QDate> landed;
+		for (const Item &it : p.add)
+			landed.insert(dayOf(it.startMs));
+		preview->writeItems = p.add.size();
+		preview->writeDays = landed.size();
+		preview->removeItems = p.remove.size();
+		return p.add.size();
+	}
 	for (int i = m_items.size() - 1; i >= 0; --i)
 		if (p.remove.contains(m_items[i].id))
 			m_items.removeAt(i);
@@ -274,7 +285,7 @@ int Rundown::commit(Plan &p)
 }
 
 int Rundown::copyRange(const QDate &fromDay, const QTime &from, const QTime &to, const QList<QDate> &targets,
-		       std::optional<QTime> targetStart, CopyMode mode)
+		       std::optional<QTime> targetStart, CopyMode mode, CopyPreview *preview)
 {
 	// Source window on the source day; if to <= from it runs past midnight.
 	const qint64 winStart = toMs(fromDay, from);
@@ -299,10 +310,11 @@ int Rundown::copyRange(const QDate &fromDay, const QTime &from, const QTime &to,
 		}
 		planShift(p, source, dayShift, shiftMs);
 	}
-	return commit(p);
+	return commit(p, preview);
 }
 
-int Rundown::copyWeek(const QDate &blockStart, const QList<QDate> &targetBlockStarts, CopyMode mode)
+int Rundown::copyWeek(const QDate &blockStart, const QList<QDate> &targetBlockStarts, CopyMode mode,
+		      CopyPreview *preview)
 {
 	const qint64 a = dayStartMs(blockStart);
 	const qint64 b = dayStartMs(blockStart.addDays(7));
@@ -316,11 +328,11 @@ int Rundown::copyWeek(const QDate &blockStart, const QList<QDate> &targetBlockSt
 			planClear(p, dayStartMs(t), dayStartMs(t.addDays(7)));
 		planShift(p, source, dayShift, 0);
 	}
-	return commit(p);
+	return commit(p, preview);
 }
 
 CopyReport Rundown::copyMonth(const QDate &sourceMonth, const QList<QDate> &targetMonths, MonthAlign align,
-			      CopyMode mode)
+			      CopyMode mode, CopyPreview *preview)
 {
 	CopyReport rep;
 	const QDate src1(sourceMonth.year(), sourceMonth.month(), 1);
@@ -340,7 +352,7 @@ CopyReport Rundown::copyMonth(const QDate &sourceMonth, const QList<QDate> &targ
 			if (!itemsOnDay(m.from).isEmpty())
 				rep.skipped.append({m.from, t1});
 	}
-	rep.copied = commit(p);
+	rep.copied = commit(p, preview);
 	return rep;
 }
 

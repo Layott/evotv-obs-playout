@@ -50,8 +50,8 @@ void ClockCheck::checkNow()
 		return;
 	}
 	const QUrl url(base);
-	if (!url.isValid() || url.host().isEmpty())
-		return;
+	if (!url.isValid() || url.host().isEmpty() || (url.scheme() != "http" && url.scheme() != "https"))
+		return; // only a web address: never a file or any other scheme
 	m_busy = true;
 	QNetworkRequest req(url);
 	req.setTransferTimeout(8000);

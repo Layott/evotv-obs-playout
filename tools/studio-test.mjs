@@ -9,6 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { connectWs, disableWebsocket, enableWebsocket } from "./portable-ws.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const obs = process.env.OBS_PORTABLE || resolve(root, "..", "_tools", "obs-33.0.3-portable");
@@ -20,6 +21,7 @@ const logDir = join(obs, "config", "obs-studio", "logs");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PLAYOUT = "EVO TV Playout";
 
+enableWebsocket(); // portable config only, random password, switched off again at the end and on exit
 spawnSync("node", [join(root, "tools", "studio-setup.mjs"), "on", "live"], { stdio: "inherit" });
 const S = Date.now();
 const capture = spawn("node", [join(root, "tools", "capture-server.mjs"), "8089"], { stdio: "ignore" });
@@ -28,28 +30,7 @@ const listener = spawn("ffmpeg", ["-y", "-hide_banner", "-loglevel", "warning", 
 await sleep(1500);
 const child = spawn(exe, ["--portable", "--multi", "--disable-shutdown-check", "--startstreaming"], { cwd: join(obs, "bin", "64bit"), stdio: "ignore", env: { ...process.env, EVOTV_STARTUP_DIR: join(test, "startup-temp") } });
 
-async function ws() {
-	const sock = new WebSocket("ws://127.0.0.1:4455");
-	const pending = new Map();
-	let identified;
-	const ready = new Promise((r) => (identified = r));
-	sock.onmessage = (ev) => {
-		const m = JSON.parse(ev.data);
-		if (m.op === 0) sock.send(JSON.stringify({ op: 1, d: { rpcVersion: 1 } }));
-		else if (m.op === 2) identified();
-		else if (m.op === 7 && pending.has(m.d.requestId)) pending.get(m.d.requestId)(m.d);
-	};
-	await new Promise((res, rej) => { sock.onopen = res; sock.onerror = rej; });
-	await ready;
-	return (requestType, requestData) => new Promise((res) => {
-		const id = Math.random().toString(36).slice(2);
-		pending.set(id, res);
-		sock.send(JSON.stringify({ op: 6, d: { requestType, requestId: id, requestData } }));
-	});
-}
-let req;
-for (let i = 0; i < 40 && !req; i++) { try { req = await ws(); } catch { await sleep(1000); } }
-if (!req) throw new Error("obs-websocket did not answer");
+const req = await connectWs();
 const results = [];
 const ok = (name, pass, detail) => { results.push({ name, pass, detail }); console.log((pass ? "PASS " : "FAIL ") + name + " " + detail); };
 const state = async () => ({
@@ -99,6 +80,7 @@ if (child.exitCode === null) spawnSync("taskkill", ["/PID", String(child.pid), "
 await sleep(2000);
 listener.kill();
 capture.kill();
+disableWebsocket();
 
 const f = readdirSync(logDir).filter((x) => x.endsWith(".txt")).map((x) => ({ x, t: statSync(join(logDir, x)).mtimeMs })).sort((a, b) => b.t - a.t)[0];
 const log = readFileSync(join(logDir, f.x), "utf8");

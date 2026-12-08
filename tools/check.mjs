@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Gate checks for the EVO TV Playout plugin. Usage: node tools/check.mjs <name> [more names]
 // Names: branch built unit dashes obslog takes black live resume inout nowairing secret ui-rules
-//        planning recovery-stop recovery-crash clock startup studio
+//        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -260,6 +260,8 @@ const checks = {
 		if (!dry || !wr || !rm) return fail("run tools/small-tests.mjs startup first");
 		if (!/dry run: would write .*_test.startup-temp.*obs64\.exe" arguments="--startstreaming --disable-shutdown-check"/.test(dry)) return fail("dry run did not describe target and arguments");
 		if (/wrote startup shortcut/.test(dry)) return fail("the dry run wrote a shortcut");
+		const off = get("run-4-automation-off.log");
+		if (!off || !/dry run: would write .*arguments="--disable-shutdown-check"/.test(off)) return fail("with automation off the shortcut still carries --startstreaming (run small-tests startup again)");
 		if (!/wrote startup shortcut .*_test.startup-temp/.test(wr)) return fail("no write to the temp folder");
 		if (!/removed the startup shortcut/.test(rm)) return fail("switching it off did not remove the shortcut");
 		const lnk = join(d, "written.lnk");
@@ -272,6 +274,24 @@ const checks = {
 		if (existsSync(real)) return fail("a shortcut exists in the REAL Startup folder: " + real);
 		console.log("OK startup: dry run described, temp write read back (target obs64.exe, --startstreaming --disable-shutdown-check), removal works, real Startup folder untouched");
 	},
+	streak() {
+		const d = join(TEST, "streak");
+		const get = (n) => (existsSync(join(d, n)) ? readFileSync(join(d, n), "utf8") : null);
+		const [two, three, off, noauto] = ["run-1-streak-2.log", "run-2-streak-3.log", "run-3-setting-off.log", "run-4-automation-off.log"].map(get);
+		if (!two || !three || !off || !noauto) return fail("run tools/small-tests.mjs streak first");
+		if (!/restarting the stream after an unclean stop \(try 1, restart 3 in a row\)/.test(two)) return fail("2 restarts in a row did not try again");
+		if (/restarting the stream after/.test(three) || !/not restarting the stream: 3 restarts in a row/.test(three)) return fail("3 restarts in a row did not stop the plugin");
+		if (/restarting the stream after/.test(off)) return fail("the setting is off but it still restarted the stream");
+		if (/restarting the stream after/.test(noauto) || !/not restarting the stream: automation is off/.test(noauto)) return fail("automation was off but it still restarted the stream");
+		console.log("OK streak: restart 3 tried, restart 4 refused, setting off and automation off never start the stream");
+	},
+	"studio-extra"() {
+		const f = join(TEST, "studio-extra", "result.json");
+		if (!existsSync(f)) return fail("run node tools/studio-extra.mjs first");
+		const r = JSON.parse(readFileSync(f, "utf8"));
+		if (r.bad) return fail(r.bad + " step(s) failed: " + r.results.filter((x) => !x.pass).map((x) => x.name).join("; "));
+		console.log("OK studio-extra " + r.results.length + " steps: Studio Mode switched on while automation runs, T-bar halfway and back, preview kept off the playout scene, no black frames");
+	},
 	studio() {
 		const f = join(TEST, "studio", "studio.log");
 		if (!existsSync(f)) return fail("run the Studio Mode walk first (docs/screenshots 39 to 44)");
@@ -280,6 +300,23 @@ const checks = {
 		if (!/studio mode: moved the preview off the playout scene/.test(t)) return fail("the preview was never moved off the playout scene");
 		
 		console.log("OK studio: live switch and return in Studio Mode, preview kept off the playout scene, program taken directly");
+	},
+	"websocket-off"() {
+		// The test tools switch obs-websocket on in the PORTABLE config only, with a password, and off again.
+		// Nothing shipped to an operator may mention it.
+		const cfg = join(OBS, "config", "obs-studio", "plugin_config", "obs-websocket", "config.json");
+		if (existsSync(cfg)) {
+			const c = JSON.parse(readFileSync(cfg, "utf8"));
+			if (c.server_enabled) return fail("obs-websocket is still switched on in the portable config (run node tools/portable-ws.mjs off)");
+		}
+		const shipped = ["tools/install.ps1", ...listFiles().filter((f) => /^(src|data)\//.test(f))];
+		for (const f of shipped) {
+			if (existsSync(join(ROOT, f)) && /websocket/i.test(readFileSync(join(ROOT, f), "utf8"))) return fail(f + " mentions obs-websocket");
+		}
+		const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+		const before = readme.slice(0, readme.indexOf("## Build and test"));
+		if (/websocket/i.test(before)) return fail("the operator part of the README mentions obs-websocket");
+		console.log("OK websocket-off");
 	},
 	"ui-rules"() {
 		const files = listFiles().filter((f) => /^src\/.*\.(cpp|hpp)$/.test(f));

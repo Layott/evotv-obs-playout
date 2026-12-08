@@ -481,6 +481,19 @@ void PlayoutDock::chain()
 	m_rd->chainFrom(id);
 }
 
+// A copy that removes anything, or writes a lot, is counted first (nothing changed yet) and the operator
+// confirms the numbers. Small Add copies go straight through.
+static bool confirmCopy(QWidget *parent, const QString &title, const CopyPreview &pv, int targetUnits, const QString &unit)
+{
+	if (pv.removeItems == 0 && pv.writeItems < 100)
+		return true;
+	QString msg = QString("This writes %1 item(s) on %2 day(s), over %3 %4.").arg(pv.writeItems).arg(pv.writeDays).arg(targetUnits).arg(unit);
+	if (pv.removeItems > 0)
+		msg += QString("\n\nReplace removes %1 item(s) that are in those days now.").arg(pv.removeItems);
+	msg += "\n\nThere is no undo. Continue?";
+	return QMessageBox::question(parent, title, msg) == QMessageBox::Yes;
+}
+
 void PlayoutDock::copyDay()
 {
 	CopyDialog dlg(m_rd, m_day, false, this);
@@ -488,6 +501,10 @@ void PlayoutDock::copyDay()
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
+		return;
+	CopyPreview pv;
+	m_rd->copyDay(m_day, t, dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy day", pv, int(t.size()), "day(s)"))
 		return;
 	m_rd->copyDay(m_day, t, dlg.mode());
 }
@@ -500,6 +517,10 @@ void PlayoutDock::copyRange()
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
 		return;
+	CopyPreview pv;
+	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy time range", pv, int(t.size()), "day(s)"))
+		return;
 	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
 }
 
@@ -510,6 +531,10 @@ void PlayoutDock::copyWeek()
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
+		return;
+	CopyPreview pv;
+	m_rd->copyWeek(dlg.blockStart(), t, dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy week", pv, int(t.size()), "week(s)"))
 		return;
 	const int n = m_rd->copyWeek(dlg.blockStart(), t, dlg.mode());
 	QMessageBox::information(this, "Copy week", QString("Copied %1 item(s) onto %2 week(s).").arg(n).arg(t.size()));
@@ -522,6 +547,10 @@ void PlayoutDock::copyMonth()
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
+		return;
+	CopyPreview pv;
+	m_rd->copyMonth(dlg.sourceMonth(), t, dlg.align(), dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy month", pv, int(t.size()), "month(s)"))
 		return;
 	const CopyReport rep = m_rd->copyMonth(dlg.sourceMonth(), t, dlg.align(), dlg.mode());
 	QMessageBox::information(this, "Copy month", monthCopyReport(rep, t.size()));

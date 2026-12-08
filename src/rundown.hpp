@@ -86,6 +86,13 @@ struct CopyReport {
 	QList<DayMap> skipped;    // source days that had items but no place in a target month (to = target month's first day)
 };
 
+// What a copy would do, counted without changing anything (pass a CopyPreview to a copy function).
+struct CopyPreview {
+	int writeItems = 0;  // items that would be written
+	int writeDays = 0;   // distinct days they land on
+	int removeItems = 0; // items Replace would remove first
+};
+
 class Rundown : public QObject {
 	Q_OBJECT
 public:
@@ -122,16 +129,18 @@ public:
 	bool remove(const QString &id);
 	int clearDay(const QDate &day);
 	int chainFrom(const QString &id);
-	int copyDay(const QDate &from, const QList<QDate> &targets, CopyMode mode);
+	// Every copy function takes an optional preview: when given, nothing is changed, the preview is filled.
+	int copyDay(const QDate &from, const QList<QDate> &targets, CopyMode mode, CopyPreview *preview = nullptr);
 	int copyRange(const QDate &fromDay, const QTime &from, const QTime &to, const QList<QDate> &targets,
-		      std::optional<QTime> targetStart, CopyMode mode);
+		      std::optional<QTime> targetStart, CopyMode mode, CopyPreview *preview = nullptr);
 	// Copy a 7 day block starting on blockStart onto each block start in targets (the days of a block
 	// keep their time of day). Replace empties the target blocks first.
-	int copyWeek(const QDate &blockStart, const QList<QDate> &targetBlockStarts, CopyMode mode);
+	int copyWeek(const QDate &blockStart, const QList<QDate> &targetBlockStarts, CopyMode mode,
+		     CopyPreview *preview = nullptr);
 	// Copy a calendar month (sourceMonth = any day of it) onto each target month (any day of it).
 	// Replace empties the whole target months first, then the days that have a place are copied.
 	CopyReport copyMonth(const QDate &sourceMonth, const QList<QDate> &targetMonths, MonthAlign align,
-			     CopyMode mode);
+			     CopyMode mode, CopyPreview *preview = nullptr);
 	int prune(qint64 beforeMs);
 
 	// Pure date helpers shared by the dialogs and the tests (no zone, no items).
@@ -165,7 +174,7 @@ private:
 	};
 	void planClear(Plan &p, qint64 a, qint64 b) const;
 	void planShift(Plan &p, const QList<Item> &source, qint64 dayShift, qint64 shiftMs) const;
-	int commit(Plan &p);
+	int commit(Plan &p, CopyPreview *preview);
 
 	QTimeZone m_zone;
 	QList<Item> m_items; // sorted by startMs

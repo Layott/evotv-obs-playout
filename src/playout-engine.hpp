@@ -63,6 +63,7 @@ private:
 	void setPlayerFile(Layer l, const QString &path);
 	void checkSeek(qint64 now);
 	void ensurePlaying(qint64 now);
+	void checkFileLength(qint64 now);
 	void prerollTick(qint64 now);
 	void cancelPreroll();
 	bool takePreroll(Layer in); // true when `in` was pre-rolled and is now released for air
@@ -104,6 +105,8 @@ private:
 		qint64 lastSeek = 0;
 		bool missed = false;
 	} m_preroll;
+	bool m_lenChecked = false;     // the file on air was measured once against the length stored in the rundown
+	int m_epoch = 0;               // bumped when the scene collection is swapped or automation stops: old timers must not touch OBS
 	bool m_tookPreroll = false;    // the layer just taken was already held at its in point
 	bool m_prerollMissed = false;
 	QTimer m_prerollTimer;

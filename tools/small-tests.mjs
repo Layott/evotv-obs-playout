@@ -2,7 +2,8 @@
 // startup shortcut. Never touches the installed OBS or the real Windows Startup folder: the shortcut
 // goes to _test/startup-temp (EVOTV_STARTUP_DIR) or is only described (EVOTV_STARTUP_DRYRUN=1).
 //   node tools/small-tests.mjs clock     PC clock check: no skew, 7 s skew, no address at all
-//   node tools/small-tests.mjs startup   shortcut: dry run, written to the temp folder, removed again
+//   node tools/small-tests.mjs startup   shortcut: dry run, written to the temp folder, removed again, arguments follow automation
+//   node tools/small-tests.mjs streak    crash loop guard: 2 restarts in a row still restart the stream, 3 do not
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -16,8 +17,8 @@ const cfg = join(obs, "config", "obs-studio", "plugin_config", "evotv-playout");
 const logDir = join(obs, "config", "obs-studio", "logs");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const what = process.argv[2];
-if (!["clock", "startup"].includes(what)) {
-	console.log("usage: node tools/small-tests.mjs clock|startup");
+if (!["clock", "startup", "streak"].includes(what)) {
+	console.log("usage: node tools/small-tests.mjs clock|startup|streak");
 	process.exit(2);
 }
 const outDir = join(test, what);
@@ -66,10 +67,23 @@ if (what === "clock") {
 	a.kill();
 	b.kill();
 	setSettings({ apiBase: "http://127.0.0.1:8089" });
+} else if (what === "streak") {
+	// OBS "was streaming" at its last stop (an unclean stop). The test server has no RTMP listener, so streaming
+	// never really starts: what matters is whether the plugin tries (streak 2) or refuses (streak 3).
+	const base = { automation: true, wasStreaming: true, restartAfterCrash: true, startWithWindows: false };
+	console.log("run 1: crashStreak 2, must try to start the stream");
+	console.log(ours(await run("run-1-streak-2", {}, { ...base, crashStreak: 2 }, 16)));
+	console.log("run 2: crashStreak 3, must refuse");
+	console.log(ours(await run("run-2-streak-3", {}, { ...base, crashStreak: 3 }, 16)));
+	console.log("run 3: restart setting off, crashStreak 0, must not try");
+	console.log(ours(await run("run-3-setting-off", {}, { ...base, crashStreak: 0, restartAfterCrash: false }, 16)));
+	console.log("run 4: automation off, must not try");
+	console.log(ours(await run("run-4-automation-off", {}, { ...base, crashStreak: 0, automation: false }, 16)));
+	setSettings({ wasStreaming: false, crashStreak: 0, automation: true, restartAfterCrash: true });
 } else {
 	const lnk = join(startupTemp, "EVO TV Playout (OBS).lnk");
 	rmSync(lnk, { force: true });
-	const base = { automation: false, wasStreaming: false, restartAfterCrash: true };
+	const base = { automation: true, wasStreaming: false, restartAfterCrash: true };
 	console.log("run 1: dry run (EVOTV_STARTUP_DRYRUN=1)");
 	console.log(ours(await run("run-1-dryrun", { EVOTV_STARTUP_DIR: startupTemp, EVOTV_STARTUP_DRYRUN: "1" }, { ...base, startWithWindows: true }, 10)));
 	console.log("file written by the dry run: " + existsSync(lnk));
@@ -80,5 +94,7 @@ if (what === "clock") {
 	console.log("run 3: switched off again");
 	console.log(ours(await run("run-3-remove", { EVOTV_STARTUP_DIR: startupTemp }, { ...base, startWithWindows: false }, 10)));
 	console.log("file exists: " + existsSync(lnk));
-	setSettings({ startWithWindows: false });
+	console.log("run 4: automation off, dry run: no --startstreaming");
+	console.log(ours(await run("run-4-automation-off", { EVOTV_STARTUP_DIR: startupTemp, EVOTV_STARTUP_DRYRUN: "1" }, { ...base, automation: false, startWithWindows: true }, 10)));
+	setSettings({ startWithWindows: false, automation: true });
 }

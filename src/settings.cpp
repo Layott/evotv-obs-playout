@@ -37,6 +37,7 @@ bool Settings::load(const QString &path)
 	restartAfterCrash = o["restartAfterCrash"].toBool(true);
 	startWithWindows = o["startWithWindows"].toBool(false);
 	wasStreaming = o["wasStreaming"].toBool(false);
+	crashStreak = std::clamp(o["crashStreak"].toInt(0), 0, 1000);
 	gapMinutes = std::clamp(o["gapMinutes"].toInt(5), 1, 600);
 	return true;
 }
@@ -54,6 +55,7 @@ bool Settings::save(const QString &path) const
 	o["restartAfterCrash"] = restartAfterCrash;
 	o["startWithWindows"] = startWithWindows;
 	o["wasStreaming"] = wasStreaming;
+	o["crashStreak"] = crashStreak;
 	o["gapMinutes"] = gapMinutes;
 	QSaveFile f(path);
 	if (!f.open(QIODevice::WriteOnly))

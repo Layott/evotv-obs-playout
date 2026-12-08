@@ -402,6 +402,8 @@ void CalendarView::setSelectedDay(const QDate &d)
 
 void CalendarView::refreshFiles()
 {
+	if (!isVisible()) // the file checks hit the disk (and maybe a network drive): only for a tab that is showing
+		return;
 	m_exists.clear();
 	refresh();
 }

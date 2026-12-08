@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <cstdio>
 
@@ -449,6 +450,32 @@ static void testPlanning(const QTimeZone &zone, const char *label)
 		CHECK(y.copyMonth(QDate(2026, 11, 1), Rundown::monthTargets(QDate(2026, 11, 1), 3), MonthAlign::SameDates, Rundown::CopyMode::Add).copied == 3);
 		CHECK(y.itemsOnDay(QDate(2027, 1, 10)).size() == 1 && y.itemsOnDay(QDate(2027, 2, 10)).size() == 1);
 	}
+
+	// A preview counts what a copy would do and changes nothing (the confirmation in the dock reads it)
+	{
+		Rundown r(zone);
+		const QDate wed(2027, 1, 6);
+		r.add(mk(r, wed, "08:00", 60, "W1"));
+		r.add(mk(r, wed.addDays(2), "20:00", 60, "W2"));
+		r.add(mk(r, wed.addDays(7), "09:00", 30, "old1")); // in the first target week
+		r.add(mk(r, wed.addDays(8), "09:00", 30, "old2"));
+		r.add(mk(r, wed.addDays(14), "09:00", 30, "after")); // in no target week
+		int nsig = 0;
+		QObject::connect(&r, &Rundown::changed, [&](const QList<QDate> &) { ++nsig; });
+		const int before = r.all().size();
+		CopyPreview pv;
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 1, QDate()), Rundown::CopyMode::Replace, &pv) == 2);
+		CHECK(pv.writeItems == 2 && pv.writeDays == 2 && pv.removeItems == 2);
+		CHECK(r.all().size() == before && nsig == 0); // nothing written, nothing signalled
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 1, QDate()), Rundown::CopyMode::Add, &pv) == 2 && pv.removeItems == 0);
+		CHECK(r.copyDay(wed, {wed.addDays(1), wed.addDays(3)}, Rundown::CopyMode::Add, &pv) == 2 && pv.writeDays == 2);
+		CHECK(r.copyRange(wed, QTime(8, 0), QTime(9, 0), {wed.addDays(1)}, std::nullopt, Rundown::CopyMode::Replace, &pv) == 1);
+		CHECK(r.all().size() == before && nsig == 0);
+		// The same copy for real then matches the preview
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 1, QDate()), Rundown::CopyMode::Replace) == 2);
+		CHECK(r.all().size() == before - 2 + 2 && nsig == 1);
+		CHECK(titles(r.itemsOnDay(wed.addDays(14))) == QStringList({"after"})); // outside the window: kept
+	}
 }
 
 static void testPlanningDst()
@@ -485,6 +512,41 @@ static void testPlanningDst()
 	CHECK(f.summarize(QDate(2027, 11, 7), 5 * MIN).count == 1); // the 25 hour day still lists its item
 }
 
+// A busy channel: 6000 items over 200 days. What the calendar and the engine do on every refresh must stay quick.
+static void testScale()
+{
+	std::printf("-- scale\n");
+	Rundown r(QTimeZone("Africa/Lagos"));
+	const QDate first(2027, 1, 1);
+	QElapsedTimer t;
+	t.start();
+	for (int d = 0; d < 200; ++d)
+		for (int k = 0; k < 30; ++k) {
+			Item it = mk(r, first.addDays(d), "00:00", 48, "x");
+			it.startMs += qint64(k) * 48 * MIN;
+			it.id = QString("i%1-%2").arg(d).arg(k);
+			it.title = QString("item %1 %2").arg(d).arg(k);
+			r.add(it);
+		}
+	const qint64 build = t.elapsed();
+	t.restart();
+	for (int pass = 0; pass < 10; ++pass)
+		for (int i = 0; i < 42; ++i) { // one month grid, ten refreshes
+			(void)r.summarize(first.addDays(60 + i), 5 * MIN);
+			(void)r.itemsOnDay(first.addDays(60 + i));
+		}
+	const qint64 grid = t.elapsed();
+	t.restart();
+	CopyPreview pv;
+	r.copyMonth(QDate(2027, 2, 1), Rundown::monthTargets(QDate(2027, 2, 1), 3), MonthAlign::SameDates, Rundown::CopyMode::Replace, &pv);
+	const qint64 preview = t.elapsed();
+	std::printf("   6000 items: built in %lld ms, 10 month grids in %lld ms, a 3 month copy preview in %lld ms\n", (long long)build, (long long)grid, (long long)preview);
+	CHECK(r.all().size() == 6000);
+	CHECK(grid < 1500);
+	CHECK(preview < 1500);
+	CHECK(pv.writeItems > 0);
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -498,6 +560,7 @@ int main(int argc, char **argv)
 	testPlanning(QTimeZone::utc(), "UTC");
 	testPlanning(QTimeZone("America/New_York"), "America/New_York");
 	testPlanningDst();
+	testScale();
 	std::printf("OK unit %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

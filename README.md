@@ -38,7 +38,11 @@ loads on OBS 32 and 33.
   point, also after an OBS restart (it lands where the clock says, in point plus time into the slot).
   The item stops at its slot end or its out point, whichever comes first, then the filler plays until the
   next item. Copy day and Copy time range carry the in and out points. The Source column shows
-  `[0:02:00 to 0:04:00]` for such items.
+  `[0:02:00 to 0:04:00]` for such items. An Out past the end of the file, or an In at or after the Out,
+  is refused (Add files and Edit say which row) instead of being fixed silently. The length of a file is
+  read again when you open Edit, and the plugin measures the file on air once per take: if the file on
+  disk is no longer the length that was stored (it was replaced), the log says `file length differs` and
+  the stored length is corrected.
 - **Add live block**: pick an OBS scene, a start time and a length. At the start OBS switches its
   program to that scene, at the end it returns to the "EVO TV Playout" scene.
 - **Edit / Delete**: Edit changes title, file or scene, day, start time, length, and for files the In
@@ -68,7 +72,9 @@ loads on OBS 32 and 33.
   target month first, Add keeps what is there.
 - **Clear day**: removes every item on the shown day, after asking.
 
-All the copies write in one step, so the dock and the calendar redraw once.
+All the copies write in one step, so the dock and the calendar redraw once. A copy that would remove
+anything (Replace over days that have items) or write 100 items or more is counted first and asks you
+to confirm the numbers ("writes N items on D days ... Replace removes R items ... There is no undo").
 
 A file longer than its slot is cut at the slot end. A file shorter than its slot is followed by the
 filler. If two items overlap, the later start wins at its start and both rows say "Overlaps".
@@ -126,14 +132,21 @@ Two settings (Settings dialog, "Recovery"):
   is started and that mark is still set, the last session ended without a clean stop, so once
   Automation has put the right item on air the plugin starts streaming by itself (about 2 seconds
   later). If the network is not up yet it tries again every 15 seconds for about 5 minutes. It does
-  nothing if Automation is off. Log lines: `the last session ended while streaming`, `restarting the
-  stream after an unclean stop`.
+  nothing if Automation is off. A Stop Streaming you press yourself (or closing OBS) clears the mark, so
+  a stream you stopped on purpose is never started again. It cannot loop: after 3 restarts in a row that
+  did not stay up for 10 minutes, the plugin stops restarting the stream, logs why and tells you in a
+  message box; the count resets once streaming has stayed up for 10 minutes or you stop it yourself.
+  Log lines: `the last session ended while streaming`, `restarting the stream after an unclean stop`,
+  `not restarting the stream`.
 - **Open OBS when Windows starts** (off by default). Puts a shortcut in your own Startup folder
   (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\EVO TV Playout (OBS).lnk`), no admin
   rights, no registry, no scheduled task. It points at the OBS that loaded the plugin and starts it in
-  OBS's own folder with `--disable-shutdown-check` (so a crash does not leave a "safe mode?" question
-  waiting for nobody) and, when the box above is ticked, `--startstreaming` (so the channel also comes
-  back after a clean Windows restart). Switching the box off removes that shortcut. Environment variables
+  OBS's own folder with `--disable-shutdown-check` (what it does: after a crash OBS normally asks "run in
+  safe mode?" on the next start and waits for an answer, and with nobody at the streaming PC that would
+  keep the channel off; with the flag OBS just starts normally and loads this plugin) and, when the box
+  above is ticked and Automation is on, `--startstreaming` (so the channel also comes back after a clean
+  Windows restart, even if you had pressed Stop Streaming before shutting down: leave the box off if you
+  do not want that). The shortcut only exists while the setting is ticked; unticking it removes it. Environment variables
   for testing: `EVOTV_STARTUP_DIR` writes the shortcut to another folder, `EVOTV_STARTUP_DRYRUN=1` only
   writes the description to the log.
 
@@ -171,7 +184,11 @@ Newer proofs: `node tools/recovery-test.mjs stop` and `crash` (then `check.mjs r
 `node tools/small-tests.mjs clock` and `startup` (then `check.mjs clock startup`), `node tools/studio-test.mjs`
 (then `check.mjs studio`), `node tools/seed-calendar.mjs` and `node tools/ui-launch.mjs` for a hand walk.
 The recovery and Studio Mode tests press Start and Stop streaming through obs-websocket of the portable
-OBS only (switched on in its own config, port 4455).
+OBS only. `tools/portable-ws.mjs` switches it on in the portable config with a fresh random password for
+the run and switches it off again when the test ends (also on Ctrl+C); `node tools/portable-ws.mjs off`
+forces it off and `node tools/check.mjs websocket-off` fails while it is on. The plugin, the install
+script and the operator part of this guide never use or ask for it, and an operator must not enable it.
+`node tools/small-tests.mjs streak` (then `check.mjs streak`) proves the crash loop guard.
 
 ## Known limits
 

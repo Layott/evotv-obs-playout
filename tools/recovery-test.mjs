@@ -4,11 +4,12 @@
 //   node tools/recovery-test.mjs stop    stop streaming, wait 2 minutes, start again: the program kept following the clock
 //   node tools/recovery-test.mjs crash   kill OBS mid item, relaunch 2 minutes later: it resumes at the clock and streams by itself
 // Needs: make-test-clips.mjs (clip-h-timecode-long) and prepare-live-test.mjs first. Uses obs-websocket on
-// port 4455 of the portable OBS only (enabled in its own config) to press Stop and Start streaming.
+// port 4455 of the portable OBS only (tools/portable-ws.mjs switches it on with a random password and off again) to press Stop and Start streaming.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { connectWs, disableWebsocket, enableWebsocket } from "./portable-ws.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const obs = process.env.OBS_PORTABLE || resolve(root, "..", "_tools", "obs-33.0.3-portable");
@@ -23,6 +24,7 @@ if (!["stop", "crash"].includes(phase)) {
 	process.exit(2);
 }
 mkdirSync(out, { recursive: true });
+enableWebsocket(); // portable config only, random password, switched off again at the end and on exit
 const cfg = join(obs, "config", "obs-studio", "plugin_config", "evotv-playout");
 const logDir = join(obs, "config", "obs-studio", "logs");
 const clip = join(test, "clips", "clip-h-timecode-long.mp4").replaceAll("\\", "/");
@@ -50,32 +52,6 @@ function launch(extra) {
 	return c;
 }
 
-// Minimal obs-websocket 5 client (no authentication, portable OBS only).
-async function ws() {
-	const sock = new WebSocket("ws://127.0.0.1:4455");
-	const pending = new Map();
-	let identified;
-	const ready = new Promise((r) => (identified = r));
-	sock.onmessage = (ev) => {
-		const m = JSON.parse(ev.data);
-		if (m.op === 0) sock.send(JSON.stringify({ op: 1, d: { rpcVersion: 1 } }));
-		else if (m.op === 2) identified();
-		else if (m.op === 7 && pending.has(m.d.requestId)) pending.get(m.d.requestId)(m.d);
-	};
-	await new Promise((res, rej) => { sock.onopen = res; sock.onerror = rej; });
-	await ready;
-	return (requestType, requestData) => new Promise((res) => {
-		const id = Math.random().toString(36).slice(2);
-		pending.set(id, res);
-		sock.send(JSON.stringify({ op: 6, d: { requestType, requestId: id, requestData } }));
-	});
-}
-async function connectWs() {
-	for (let i = 0; i < 40; i++) {
-		try { return await ws(); } catch { await sleep(1000); }
-	}
-	throw new Error("obs-websocket did not answer");
-}
 function frame(rec, which, png) {
 	const args = which === "first" ? ["-y", "-hide_banner", "-loglevel", "error", "-i", rec, "-frames:v", "1", png]
 		: ["-y", "-hide_banner", "-loglevel", "error", "-sseof", "-0.6", "-i", rec, "-update", "1", "-frames:v", "1", png];
@@ -137,6 +113,7 @@ if (o.exitCode === null) spawnSync("taskkill", ["/PID", String(o.pid), "/T", "/F
 await sleep(2000);
 for (const l of [rec1, rec2]) try { l.p.kill(); } catch {}
 capture.kill();
+disableWebsocket();
 
 // The log of the last OBS run holds the stream start (and, after a crash, the recovery lines).
 const log = newestLog();

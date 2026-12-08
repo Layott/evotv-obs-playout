@@ -10,6 +10,8 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QMessageBox>
+#include <cstdlib>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <obs-frontend-api.h>
@@ -154,6 +156,15 @@ ItemDialog::ItemDialog(Rundown *rd, const Item &item, bool isNew, QWidget *paren
 			m_hint->setText("Choose an OBS scene first.");
 			return;
 		}
+		if (file) {
+			const qint64 in = timeToMs(m_in->time());
+			const qint64 out = timeToMs(m_out->time());
+			const qint64 end = out > 0 ? out : m_item.fileLengthMs;
+			if (end > 0 && end <= in) {
+				m_hint->setText(out > 0 ? "The out point must be after the in point." : "The in point is at or past the end of the file.");
+				return;
+			}
+		}
 		accept();
 	});
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -170,8 +181,8 @@ ItemDialog::ItemDialog(Rundown *rd, const Item &item, bool isNew, QWidget *paren
 	connect(m_length, &QTimeEdit::timeChanged, this, &ItemDialog::updateAirs);
 	m_fileLen->setText(item.fileLengthMs > 0 ? formatLength(item.fileLengthMs) : "not read yet");
 	kindChanged();
-	if (m_item.kind == Item::File && m_item.fileLengthMs <= 0 && !m_item.path.isEmpty() && QFileInfo::exists(m_item.path))
-		probeFile(m_item.path);
+	if (m_item.kind == Item::File && !m_item.path.isEmpty() && QFileInfo::exists(m_item.path))
+		probeFile(m_item.path); // also when the length is known: the file may have been replaced since
 	if (m_item.durationMs <= 0 && m_kind->currentIndex() == 0)
 		m_hint->setText("Length not known yet. Type it in if the file cannot be read.");
 	updateAirs();
@@ -183,11 +194,20 @@ void ItemDialog::probeFile(const QString &path)
 	MediaProbe::probe(path, this, [this, path](qint64 ms) {
 		if (m_path->text().trimmed() != path)
 			return;
-		m_item.fileLengthMs = ms;
-		m_fileLen->setText(ms > 0 ? formatLength(ms) : "could not be read");
+		const qint64 before = m_item.fileLengthMs;
+		if (ms > 0)
+			m_item.fileLengthMs = ms;
+		m_fileLen->setText(ms > 0 ? formatLength(ms) : (before > 0 ? formatLength(before) + " (could not be read again)" : "could not be read"));
 		if (ms > 0 && timeToMs(m_length->time()) == 0)
 			m_length->setTime(msToTime(ms - timeToMs(m_in->time())));
-		inOutChanged();
+		if (ms > 0 && before > 0 && std::llabs(ms - before) > 1000) {
+			m_warn->setText("The file is " + formatLength(ms) + " long now, it was " + formatLength(before) +
+					" when it was added. Check In, Out and Length, then press OK to keep the new length.");
+			return; // keep this warning on screen; the operator's In, Out and Length are not touched
+		}
+		// An existing item keeps the slot the operator set (it may be longer than the file, the filler follows);
+		// the length is only filled in when it was empty.
+		updateAirs();
 	});
 }
 
@@ -351,7 +371,22 @@ AddFilesDialog::AddFilesDialog(Rundown *rd, const QDate &day, std::optional<qint
 	form->addRow("Start", m_mode);
 	form->addRow("Time", m_time);
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(bb, &QDialogButtonBox::accepted, this, [this]() {
+		QStringList bad;
+		for (const FileEntry &e : m_entries) {
+			if (e.fileLengthMs <= 0)
+				continue; // not read or unreadable: the dock tells the operator to set the length in Edit
+			if (e.outMs > e.fileLengthMs)
+				bad << QFileInfo(e.path).fileName() + ": Out is past the end of the file";
+			else if (e.inMs >= (e.outMs > 0 ? e.outMs : e.fileLengthMs))
+				bad << QFileInfo(e.path).fileName() + ": In must be before Out";
+		}
+		if (!bad.isEmpty()) {
+			QMessageBox::warning(this, "Add files", "Fix these first:\n\n" + bad.join("\n"));
+			return;
+		}
+		accept();
+	});
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	auto *lay = new QVBoxLayout(this);
 	lay->addWidget(new QLabel("Files are added one after another, each starting when the previous one ends. "
@@ -902,7 +937,8 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent)
 	auto *recHelp = new QLabel("If OBS was streaming when it stopped without a clean stop, it starts streaming again by "
 				   "itself once automation has put the right item on air. The program always follows the clock, so "
 				   "it picks up where the schedule is now. The startup shortcut goes in your own Startup folder "
-				   "(no admin rights) and opens OBS with --startstreaming when the box above is ticked.");
+				   "(no admin rights); unticking the box removes it. It opens OBS with --disable-shutdown-check (no "
+				   "safe mode question after a crash) and, while automation is on, --startstreaming.");
 	recHelp->setWordWrap(true);
 	{
 		QPalette pal = recHelp->palette();
