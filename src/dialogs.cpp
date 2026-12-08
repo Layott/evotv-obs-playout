@@ -3,6 +3,10 @@
 
 #include <QDateTime>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QScrollArea>
+#include <algorithm>
 #include <QDir>
 #include <QHeaderView>
 #include <QFileDialog>
@@ -1217,9 +1221,21 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), 
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	// The form scrolls and OK / Cancel stay below it, always on screen: with shared folders the form is taller than a
+	// 1080 pixel screen (seen on 8 December 2026: OK and Cancel were under the bottom edge).
+	auto *body = new QWidget;
+	body->setLayout(form);
+	auto *scroll = new QScrollArea;
+	scroll->setWidget(body);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	auto *lay = new QVBoxLayout(this);
-	lay->addLayout(form);
+	lay->addWidget(scroll, 1);
 	lay->addWidget(bb);
+	const QScreen *screen = parent && parent->screen() ? parent->screen() : QGuiApplication::primaryScreen();
+	const int room = screen ? screen->availableGeometry().height() - 80 : 900;
+	resize(std::max(minimumWidth(), body->sizeHint().width() + 40), std::min(body->sizeHint().height() + bb->sizeHint().height() + 40, room));
 }
 
 void SettingsDialog::fillDests()

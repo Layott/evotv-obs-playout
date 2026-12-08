@@ -284,11 +284,11 @@ each reached the plugin within one pull. Test aids: `tools/sync-real-test.mjs ui
 (`stop` ends it, cleanup signs in again and says what it did); `tools/shot-obs.py` photographs only the portable OBS
 window (PrintWindow, no focus taken).
 
-Not proven: the dock and Settings dialog by eye with phase 2 data (the owner was using the desktop; the dock in the
-portable OBS is closed and opening it needs clicks); the office PC and its real library; a real evotv.co key (production
+Dock and Settings walked by eye later the same day (GATES G47, screenshots sync-71 to sync-76); it found the Settings
+dialog taller than a 1080 px screen (OK and Cancel off screen), now a scrolling form. Not proven: the office PC and its real library; a real evotv.co key (production
 was never written to); more than a few hundred files; OBS 32.
 
-Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,358,010 bytes,
-SHA-256 6A4C6346780462EA653B4A226311A96AFB5AB8554D7BB6AB2A5CCC6D9BA5168A (v0.3.0, after the review fixes).
+Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,360,202 bytes,
+SHA-256 5A48DD12788BF360C8E09144987DB0AAFC244CA13630A36A1F9FEDC0B3BD3E17 (v0.3.0, after the review fixes and the Settings dialog fix).
 Shipping order: backend `fix/playout-phase2-followups` to production first (the editor crash), then the plugin PR, then
 the release with this zip. Both need the owner's word.
