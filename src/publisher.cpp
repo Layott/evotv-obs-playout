@@ -69,8 +69,10 @@ void Publisher::run()
 	for (auto it = m_jobs.begin(); it != m_jobs.end();) {
 		const int i = m_settings->indexOfId(it.key());
 		if (i < 0 || !m_settings->destinations[i].enabled || !m_settings->destinations[i].sendSchedule) {
-			if (it->retry)
+			if (it->retry) { // a retry still waiting for a removed or switched off destination is cancelled now
+				it->retry->stop();
 				it->retry->deleteLater();
+			}
 			it = m_jobs.erase(it);
 		} else {
 			++it;
@@ -112,6 +114,8 @@ void Publisher::sendNext(const QString &destId)
 	if (di < 0 || !m_jobs.contains(destId))
 		return;
 	const Destination d = m_settings->destinations[di];
+	if (!d.enabled || !d.sendSchedule || d.legacy)
+		return;
 	Job &job = m_jobs[destId];
 	if (job.next >= job.bodies.size())
 		return;
@@ -150,9 +154,10 @@ void Publisher::sendNext(const QString &destId)
 		if (!jit->retry) {
 			jit->retry = new QTimer(this);
 			jit->retry->setSingleShot(true);
-			connect(jit->retry, &QTimer::timeout, this, [this, destId, gen]() {
-				auto j = m_jobs.find(destId);
-				if (j != m_jobs.end() && j->gen == gen)
+			// The timer lives as long as the job and is stopped by every newer publish, so when it fires it is for the
+			// current publish: it must not remember the generation it was created in (it would never fire again).
+			connect(jit->retry, &QTimer::timeout, this, [this, destId]() {
+				if (m_jobs.contains(destId))
 					sendNext(destId);
 			});
 		}

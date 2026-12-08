@@ -105,7 +105,7 @@ void NowAiring::attempt(const QString &destId)
 	if (pit->needStreaming && !obs_frontend_streaming_active())
 		return; // a retry that fires after the stream stopped is dropped; the next stream resends
 	QString why;
-	if (!d.legacy && !Publish::baseUrlAllowed(d.baseUrl, &why)) {
+	if (!Publish::baseUrlAllowed(d.baseUrl, &why)) { // the secret never goes over plain http to another machine, legacy included
 		m_status->setNow(d.id, Publish::statusFailed(QDateTime::currentMSecsSinceEpoch(), m_rd->zone(), why), false);
 		return;
 	}
@@ -149,9 +149,10 @@ void NowAiring::attempt(const QString &destId)
 		if (!it->timer) {
 			it->timer = new QTimer(this);
 			it->timer->setSingleShot(true);
-			connect(it->timer, &QTimer::timeout, this, [this, destId, gen]() {
-				auto p = m_pending.find(destId);
-				if (p != m_pending.end() && p->gen == gen)
+			// Stopped by every newer report, so a firing timer is for the current one. It must not remember the
+			// generation it was created in, or every retry after the first report would be dropped.
+			connect(it->timer, &QTimer::timeout, this, [this, destId]() {
+				if (m_pending.contains(destId))
 					attempt(destId);
 			});
 		}
