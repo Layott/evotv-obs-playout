@@ -290,5 +290,5 @@ was never written to); more than a few hundred files; OBS 32.
 
 Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,360,202 bytes,
 SHA-256 5A48DD12788BF360C8E09144987DB0AAFC244CA13630A36A1F9FEDC0B3BD3E17 (v0.3.0, after the review fixes and the Settings dialog fix).
-Shipping order: backend `fix/playout-phase2-followups` to production first (the editor crash), then the plugin PR, then
-the release with this zip. Both need the owner's word.
+SHIPPED 8 December 2026 (owner: "Ship"): website first (evo-tv #305, #306, #307, deployed 4f81d2d), then plugin #4 to dev,
+#5 to main (7530823) and release v0.3.0 with this zip. Next: install on the office PC with the Setup in the zip.
