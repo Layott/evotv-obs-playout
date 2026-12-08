@@ -13,9 +13,13 @@
 #include <QTimer>
 
 #include "clock-check.hpp"
+#include "dialogs.hpp"
+#include "library-service.hpp"
+#include "sync-service.hpp"
 #include "now-airing.hpp"
 #include "playout-dock.hpp"
 #include "playout-engine.hpp"
+#include "publisher.hpp"
 #include "rundown.hpp"
 #include "settings.hpp"
 #include "startup.hpp"
@@ -29,6 +33,10 @@ struct Plugin {
 	Settings settings;
 	Rundown *rundown = nullptr;
 	NowAiring *nowAiring = nullptr;
+	PublishStatus *publishStatus = nullptr;
+	Publisher *publisher = nullptr;
+	LibraryService *library = nullptr;
+	SyncService *sync = nullptr;
 	PlayoutEngine *engine = nullptr;
 	PlayoutDock *dock = nullptr;
 	ClockCheck *clock = nullptr;
@@ -156,7 +164,7 @@ void makeDock()
 	if (g->dockMade)
 		return;
 	g->dockMade = true;
-	g->dock = new PlayoutDock(g->rundown, &g->settings, g->engine, g->clock);
+	g->dock = new PlayoutDock(g->rundown, &g->settings, g->engine, g->clock, g->publishStatus);
 	if (!g->notice.isEmpty()) {
 		const QString msg = g->notice;
 		g->notice.clear();
@@ -169,6 +177,10 @@ void makeDock()
 		g->engine->applyFiller();
 		applyStartupShortcut();
 		g->clock->checkNow();
+		g->library->settingsChanged();
+		g->sync->settingsChanged();
+		g->publisher->publishNow();
+		g->nowAiring->resend();
 	});
 	if (auto *act = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("EVO TV Playout settings")))
 		QObject::connect(act, &QAction::triggered, g->dock, [] { g->dock->openSettings(); });
@@ -187,6 +199,9 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 			g->engine->quiesce();
 		applyStartupShortcut();
 		g->clock->start();
+		g->publisher->start();
+		g->library->start();
+		g->sync->start();
 		if (g->endedWhileStreaming && g->settings.restartAfterCrash) {
 			blog(LOG_INFO, "[evotv-playout] the last session ended while streaming (no clean stop)");
 			if (g->settings.crashStreak >= kMaxCrashStreak) {
@@ -235,13 +250,24 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 			saveSettings();
 		}
 		blog(LOG_INFO, "[evotv-playout] streaming stopped at %lld", static_cast<long long>(QDateTime::currentMSecsSinceEpoch()));
+		g->nowAiring->reportOffAir();
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
 		g->engine->restart();
+		g->library->scenesChanged();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
+		g->library->scenesChanged();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		if (obs_frontend_streaming_active()) { // no "streaming stopped" event reaches us at exit: say off air now, wait at most 1 s
+			g->nowAiring->reportOffAir();
+			g->nowAiring->waitOffAir(1000);
+		}
 		g->engine->shutdown();
+		g->library->shutdown(); // a scan thread must not outlive the plugin
 		saveRundown();
+		g->sync->saveAll();
 		g->settings.wasStreaming = false; // a clean exit: not a crash
 		g->settings.crashStreak = 0;
 		g->stableTimer->stop();
@@ -262,6 +288,12 @@ bool obs_module_load(void)
 	os_mkdirs(QFileInfo(g->rundownPath).absolutePath().toUtf8().constData());
 
 	g->settings.load(g->settingsPath);
+	if (g->settings.migratedFromV1) {
+		// The v0.1.0 connection becomes one legacy destination; write the new file now (the old one is kept as .v0.1.0.bak).
+		blog(LOG_INFO, "[evotv-playout] settings from v0.1.0 migrated: the EVO TV connection is now the destination \"%s\"",
+		     g->settings.destinations.isEmpty() ? "" : g->settings.destinations[0].name.toUtf8().constData());
+		g->settings.save(g->settingsPath);
+	}
 	g->endedWhileStreaming = g->settings.wasStreaming;
 	g->rundown = new Rundown();
 	loadRundownSafely();
@@ -278,7 +310,14 @@ bool obs_module_load(void)
 			saveSettings();
 		}
 	});
-	g->nowAiring = new NowAiring(&g->settings);
+	g->publishStatus = new PublishStatus;
+	g->nowAiring = new NowAiring(&g->settings, g->publishStatus, g->rundown);
+	g->publisher = new Publisher(g->rundown, &g->settings, g->publishStatus);
+	g->library = new LibraryService(&g->settings, g->publishStatus, [] { return liveSceneNames(); }, configPath("library-cache.json"));
+	g->sync = new SyncService(g->rundown, &g->settings, g->publishStatus, g->library, QFileInfo(g->rundownPath).absolutePath(),
+				  [] { saveRundown(); });
+	QObject::connect(g->library, &LibraryService::indexChanged, g->sync, [] { g->sync->libraryChanged(); });
+	QObject::connect(g->library, &LibraryService::accepted, g->sync, [](const QString &id) { g->sync->libraryAccepted(id); });
 	g->engine = new PlayoutEngine(g->rundown, &g->settings, g->nowAiring);
 
 	g->saveTimer = new QTimer;
@@ -286,6 +325,8 @@ bool obs_module_load(void)
 	g->saveTimer->setInterval(300);
 	QObject::connect(g->saveTimer, &QTimer::timeout, [] { saveRundown(); });
 	QObject::connect(g->rundown, &Rundown::changed, g->saveTimer, [] { g->saveTimer->start(); });
+	QObject::connect(g->rundown, &Rundown::changed, g->publisher, [] { g->publisher->requestPublish(); });
+	QObject::connect(g->rundown, &Rundown::changed, g->sync, [] { g->sync->rundownChanged(); });
 	QObject::connect(g->engine, &PlayoutEngine::automationChanged, g->engine, [](bool on) {
 		g->settings.automation = on;
 		g->settings.save(g->settingsPath);
@@ -304,7 +345,11 @@ void obs_module_unload(void)
 		return;
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
 	g->engine->shutdown();
+	if (g->library)
+		g->library->shutdown();
 	saveRundown();
+	if (g->sync)
+		g->sync->saveAll();
 	blog(LOG_INFO, "[evotv-playout] unloaded");
 }
 

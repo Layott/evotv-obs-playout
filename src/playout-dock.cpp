@@ -57,8 +57,8 @@ void DropTable::dropEvent(QDropEvent *e)
 
 // -------------------------------------------------------------------------------------- PlayoutDock
 
-PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, QWidget *parent)
-	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock)
+PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, QWidget *parent)
+	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock), m_status(status)
 {
 	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
@@ -92,6 +92,13 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	}
 	m_clockWarn->hide();
 	lay->addWidget(m_clockWarn);
+
+	// Publishing: one line per destination (schedule and now airing), and the XMLTV file
+	m_publish = new QLabel;
+	m_publish->setWordWrap(true);
+	m_publish->setTextFormat(Qt::PlainText);
+	m_publish->hide();
+	lay->addWidget(m_publish);
 
 	// Tabs: the day list, the week and the month
 	m_tabs = new QTabWidget;
@@ -206,6 +213,8 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	}
 	connect(m_clockCk, &ClockCheck::updated, this, &PlayoutDock::refreshClock);
 	refreshClock();
+	connect(m_status, &PublishStatus::changed, this, &PlayoutDock::refreshPublish);
+	refreshPublish();
 
 	m_clock.setInterval(1000);
 	connect(&m_clock, &QTimer::timeout, this, &PlayoutDock::refreshStates);
@@ -227,6 +236,43 @@ void PlayoutDock::setDay(const QDate &d)
 	m_week->setSelectedDay(d);
 	m_month->setSelectedDay(d);
 	rebuild();
+}
+
+// One block of plain text: for each destination "Name: schedule ... ; now airing ...". Errors are orange.
+void PlayoutDock::refreshPublish()
+{
+	QStringList lines;
+	bool bad = false;
+	for (const Destination &d : m_settings->destinations) {
+		if (!d.enabled)
+			continue;
+		const PublishStatus::Line l = m_status->line(d.id);
+		QStringList parts;
+		const bool oneWay = d.sendSchedule && !d.legacy && !d.twoWaySync;
+		if (d.twoWaySync && !d.legacy)
+			parts << "Two-way sync: " + (l.sync.isEmpty() ? QString("starting") : l.sync);
+		if (oneWay)
+			parts << "Schedule: " + (l.schedule.isEmpty() ? QString("waiting") : l.schedule);
+		if ((d.shareLibrary || d.twoWaySync) && !d.legacy)
+			parts << "Media list: " + (l.library.isEmpty() ? QString("waiting") : l.library);
+		if (d.sendNowAiring)
+			parts << "Now airing: " + (l.now.isEmpty() ? QString("sends while streaming") : l.now);
+		if (parts.isEmpty())
+			continue;
+		bad = bad || (!l.scheduleOk && !l.schedule.isEmpty() && oneWay) || (!l.nowOk && !l.now.isEmpty() && d.sendNowAiring) ||
+		      (!l.syncOk && !l.sync.isEmpty() && d.twoWaySync) || (!l.libraryOk && !l.library.isEmpty() && (d.shareLibrary || d.twoWaySync));
+		lines << d.name + ": " + parts.join("   ");
+	}
+	if (m_settings->xmltvOn) {
+		const PublishStatus::Line x = m_status->line("xmltv");
+		lines << (x.schedule.isEmpty() ? QString("XMLTV file: waiting") : x.schedule);
+		bad = bad || (!x.scheduleOk && !x.schedule.isEmpty());
+	}
+	m_publish->setVisible(!lines.isEmpty());
+	m_publish->setText(lines.join(QChar(10)));
+	QPalette pal = m_publish->palette();
+	pal.setColor(QPalette::WindowText, bad ? QColor(230, 140, 40) : pal.color(QPalette::PlaceholderText));
+	m_publish->setPalette(pal);
 }
 
 void PlayoutDock::refreshClock()
@@ -285,6 +331,8 @@ void PlayoutDock::rebuild()
 		cell(ColLength, formatLength(it.durationMs > 0 ? it.airEndMs() - it.startMs : 0));
 		cell(ColTitle, it.title);
 		QString src = it.kind == Item::File ? QFileInfo(it.path).fileName() : "Live: " + it.scene;
+		if (it.kind == Item::File && it.path.isEmpty() && !it.fileId.isEmpty())
+			src = "Website file, not found on this PC";
 		if (it.kind == Item::File && (it.inPointMs > 0 || it.outPointMs > 0))
 			src += "  [" + (it.inPointMs > 0 ? formatLength(it.inPointMs) : QString("0:00:00")) + " to " +
 			       (it.outPointMs > 0 ? formatLength(it.outPointMs) : QString("end")) + "]";
@@ -307,6 +355,7 @@ void PlayoutDock::refreshStates()
 	if (++m_tickCount % 5 == 0)
 		m_exists.clear();
 	const QSet<QString> overlaps = m_rd->overlappingIds();
+	const QStringList scenes = liveSceneNames();
 	const auto nextItem = m_rd->nextAfter(now);
 	const QString onAirId = m_engine->automationOn() ? m_engine->currentItemId() : QString();
 
@@ -322,6 +371,7 @@ void PlayoutDock::refreshStates()
 		QColor color;
 		const bool problem[3] = {it->kind == Item::File && !fileExists(it->path), overlaps.contains(id),
 					 it->durationMs <= 0};
+		const bool noScene = it->kind == Item::Live && !scenes.contains(it->scene);
 		if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
 			states << "On air";
 			color = QColor(60, 170, 90);
@@ -330,14 +380,20 @@ void PlayoutDock::refreshStates()
 		} else if (nextItem && nextItem->id == id) {
 			states << "Next";
 		}
+		if (m_status->fromWebsite(id, now))
+			states << "From website";
 		if (problem[0])
 			states << "File missing";
+		if (noScene)
+			states << "Scene missing";
 		if (problem[1])
 			states << "Overlaps";
 		if (problem[2])
 			states << "Set length";
-		if (problem[0] || problem[1] || problem[2])
+		if (problem[0] || problem[1] || problem[2] || noScene)
 			color = QColor(230, 140, 40);
+		else if (!color.isValid() && m_status->fromWebsite(id, now))
+			color = QColor(70, 140, 220);
 		auto *stateCell = m_table->item(r, ColState);
 		if (stateCell) {
 			stateCell->setText(states.join(", "));
@@ -572,6 +628,7 @@ void PlayoutDock::openSettings()
 	SettingsDialog dlg(*m_settings, this);
 	if (dlg.exec() == QDialog::Accepted) {
 		dlg.apply(*m_settings);
+		refreshPublish();
 		emit settingsChanged();
 	}
 }

@@ -376,8 +376,8 @@ void PlayoutEngine::takeFiller(qint64 now, const QString &reason)
 void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason)
 {
 	if (!QFileInfo::exists(item.path)) {
-		blog(LOG_WARNING, "[evotv-playout] file missing for item=%s path=\"%s\", using filler",
-		     item.id.toUtf8().constData(), item.path.toUtf8().constData());
+		blog(LOG_WARNING, "[evotv-playout] file missing for item=%s file=\"%s\" (name only, no folder), using filler",
+		     item.id.toUtf8().constData(), QFileInfo(item.path).fileName().toUtf8().constData());
 		takeFiller(now, "missing");
 		m_itemId = item.id;
 		return;
@@ -412,7 +412,7 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 		m_seek.active = false;
 	}
 	m_repSig = item.title + "|" + item.subtitle + "|" + QString::number(item.durationMs);
-	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
+	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs, item.id, item.kind == Item::Live);
 }
 
 void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason)
@@ -455,7 +455,7 @@ void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason
 	     item.id.toUtf8().constData(), reason.toUtf8().constData(), ll(sc), ll(now), ll(now - sc),
 	     ll(std::max<qint64>(0, now - item.startMs)), u8(item.title, h2));
 	m_repSig = item.title + "|" + item.subtitle + "|" + QString::number(item.durationMs);
-	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
+	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs, item.id, item.kind == Item::Live);
 }
 
 void PlayoutEngine::takeFor(const std::optional<Item> &cur, qint64 now)
@@ -496,7 +496,7 @@ void PlayoutEngine::tick()
 		   m_repSig != cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs)) {
 		// The operator edited the title or length of what is on air: tell EVO TV.
 		m_repSig = cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs);
-		m_now->report(cur->title, cur->subtitle, cur->startMs, cur->durationMs);
+		m_now->report(cur->title, cur->subtitle, cur->startMs, cur->durationMs, cur->id, cur->kind == Item::Live);
 	} else if (m_mode == Mode::File && !m_seek.active && now - m_takeAt > 1000 && m_onLayer != LayerNone) {
 		// A file that ends before its slot: filler until the next boundary.
 		obs_media_state st = OBS_MEDIA_STATE_NONE;
@@ -597,11 +597,7 @@ void PlayoutEngine::checkFileLength(qint64 now)
 		     m_itemId.toUtf8().constData(), ll(it->fileLengthMs), ll(md));
 	const QString id = m_itemId;
 	QTimer::singleShot(0, this, [this, id, md]() {
-		auto cur = m_rd->find(id);
-		if (cur && cur->kind == Item::File) {
-			cur->fileLengthMs = md;
-			m_rd->update(*cur);
-		}
+		m_rd->learnFileLength(id, md); // a measurement: does not count as an edit
 	});
 }
 

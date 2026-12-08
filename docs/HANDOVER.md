@@ -1,4 +1,4 @@
-# EVO TV Playout plugin: handover (8 December 2026)
+# EVO TV Playout plugin: handover (8 December 2026, v0.2.0 section at the end)
 
 ## What it does
 
@@ -28,7 +28,7 @@ Foundation, `src/media-probe.cpp`).
 
 ## Install on the office PC
 
-Packaged on 8 December 2026 (inbox row 10): one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December
+Packaged on 8 December 2026 (inbox row 10; v0.2.0 is Revision 2, 39,216,236 bytes, SHA-256 F7CCC38EBDC67BCCCA356BF417084D41B3F37B03BB4AFEF366EC3CE260AD9838; Revision 1 is v0.1.0 and was released): one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December
 2026/EVO TV Playout.zip` (release/ is not in git). Copy it to the PC, unzip, run the Setup, read `Install guide.html`.
 Rebuild: `node tools/package.mjs --rebuild` (needs Inno Setup 6, `winget install JRSoftware.InnoSetup`; the Microsoft
 VC++ runtime is downloaded once into installer/prereq and pinned by SHA-256 in installer/vc-redist.json).
@@ -183,3 +183,112 @@ Proven by hand: the real Setup wizard (every page) into a clean OBS 33.0.3 copy,
 Incident: while testing the VC++ boundary from Git Bash, the path conversion turned `/DRYRUN=1` into a file path, so Setup ran the real vc_redist once on the reviewer's own PC (a PC that already had 14.50; it now has Microsoft's 14.52.37029, backward compatible). Test switches must be run with `MSYS_NO_PATHCONV=1`. Lesson: never pass `/SWITCH` arguments through Git Bash without it.
 
 Not run: elevated ProgramData install (needs UAC; the Setup self-elevates, `PrivilegesRequired=admin` with `commandline` override, default folder confirmed on the page and in the code), Windows N, a clean PC with no VC++ runtime (a 14.40 PC was only simulated by the dry run), SmartScreen (Setup is unsigned).
+
+## v0.2.0: publish the schedule to any website, XMLTV export (8 December 2026, inbox row 12)
+
+Owner, 8 December 2026: "how does the website get the EPG so it's in sync and can it work with any website not only evotv? Let's set it to work with any website and then we can then connect it to evotv website through API so only authorized persons can send to the website using it". Branch `feature/publish-schedule` (from origin/dev), PR to dev. The shared contract is `docs/PLAYOUT-API.md` (copied unchanged from `_tools/PLAYOUT-API-contract.md`; `check.mjs contract` fails if they differ). A second agent builds evotv.co's side against the same file.
+
+Model ownership: `Settings` owns the destinations and their DPAPI keys (`Destination`, settings.json version 2). `publish-core` (Qt Core only) owns what airs, the payloads, the window splitting, XMLTV text, reply reading and the retry decision: every other file calls it. `Publisher` runs the schedule sends and the XMLTV write, `NowAiring` runs the now-airing sends (one pending state per destination), `PublishStatus` holds the per destination lines the dock shows, `PlayoutHttp` is the one HTTP helper (Bearer header, no redirects, 15 s timeout).
+
+| Piece | Where | Notes |
+|---|---|---|
+| Destinations | `src/settings.*`, `DestinationDialog` and `SettingsDialog` in `src/dialogs.*` | name, address, key (write only, last 4 shown), send schedule, send now airing, days ahead (1 to 62, default 14), enabled. Test connection = GET whoami. Address rule `Publish::baseUrlAllowed`: https, or http for localhost only. |
+| Migration | `Settings::fromJson` | no `destinations` key = v0.1.0 file: apiBase, streamId, secretDpapi, report become one `legacy` destination (now airing only, old endpoint, old body, old retries 2/5/15 s). settings.json is rewritten as v2 at once and the old file kept as `settings.json.v0.1.0.bak`. |
+| What airs | `Publish::programmes` | sweep over item boundaries, latest start wins, same start = later in the list (exactly `Rundown::onAirAt`, tested against it minute by minute). An item a nested one interrupts comes back as a second programme with a derived UUID v5 id. Zero length items are skipped. Window: today 00:00 local to local midnight N days later; start inside the window. |
+| Splitting | `Publish::splitWindow` | at most 5000 items and 62 days per request; chunks cover the window back to back; an empty window is still one request. A DST fall-back 62 day window is 62 days + 1 h, so it goes as two requests. |
+| Triggers | `Publisher` | rundown change (5 s debounce), 3 s after start, every 10 min, Settings OK. A newer run bumps a generation number so an older retry is dropped. Chunks go in order; a retry resumes at the failed chunk. |
+| Retry | `Publish::decideRetry` | network error, 5xx, 408: 2, 5, 15, 60, 120 s then stop; 429: Retry-After (default 30 s, 1 to 300 s); other 4xx never retried. |
+| XMLTV | `Publish::xmltv`, `Publisher::writeXmltv` | `<channel>.playout.xml` in the chosen folder via QSaveFile. No DOCTYPE on purpose (a validator would try to fetch xmltv.dtd). |
+| Dock | `PlayoutDock::refreshPublish` | one line per destination, orange when something failed. |
+| Off air | `NowAiring::reportOffAir`, `waitOffAir` | `{live:false}` to non legacy destinations at STREAMING_STOPPED and, because OBS delivers no stopped event at exit, at EXIT (waits at most 1.5 s). |
+| Clock check | `Settings::clockBase` | HEAD to the first enabled destination (it used to be the single EVO TV address). |
+
+Wrong turns kept: the first off air design relied on STREAMING_STOPPED alone; the live run showed no such event at OBS exit (log: "Output stopping", then unloaded), so the exit hook was added. The first privacy check matched "layo" inside "Playout" in the generator string (case insensitive); the check is now case sensitive for LAYO. Overlap trimming first cut an earlier item at the later start and dropped the rest; a nested item must give the outer item back after it ends, so the sweep was used.
+
+Proof (portable OBS 33.0.3, mock site on 127.0.0.1:8090, nothing sent to evotv.co): see GATES.md G35 to G39. Screenshots 60 to 65 in `docs/screenshots`. Test aids: `tools/mock-site.mjs` (implements the contract: Bearer auth, envelope, FORBIDDEN_CHANNEL, every INVALID_BODY rule, RATE_LIMITED, window replace; plus loopback-only `/_admin/*` aids that are NOT part of the contract), `tools/publish-test.mjs`.
+
+Not proven: any real website (evotv.co's side was being built in parallel and was not contacted); https against a real certificate (only http to localhost ran); a 429 with Retry-After live (unit tested only); more than 5000 items live (unit tested: 12001 items give 3 requests); a destination switched off or removed while a retry is waiting (code path drops the job, not run live); several destinations at once live; OBS 32; the elevated Setup with this version on a clean PC; the v0.2.0 zip was built and checked but not installed by hand on another PC. The dock's "Now airing" line for a legacy destination was seen only through the mock.
+
+## Review of PR 3 (8 December 2026, reviewer session)
+
+Findings and fixes (all on branch feature/publish-schedule, see the commit list in the PR comment):
+
+- Phase 2 groundwork was half in the tree (uncommitted): kept, completed and unit tested. `updatedAt` per item (create, every
+  edit, chain moves; a copy is a new item), 30 day tombstones, `rundown.json` version 3, v1 and v2 load with the file time,
+  `updatedAt` in the schedule payload, `generatedAt` = snapshot time (taken with the item list in `Publisher::run`).
+  Fixed: the engine's learned file length went through `Rundown::update` and would have stamped every aired item as
+  edited; it now uses `Rundown::learnFileLength` (a measurement, no stamp).
+- BUG: the retry timers in `Publisher` and `NowAiring` captured the generation they were created in, so after any newer
+  publish or report no retry fired again (seen live on the old DLL: a second 429 was never retried). Fixed, proven by
+  `node tools/check.mjs publish-multi` on both builds.
+- Removing or switching off a destination now stops its waiting retry at once; `Publisher::sendNext` also checks the
+  destination is still enabled.
+- The legacy destination now obeys the https rule (the old code allowed a secret over plain http to another machine).
+- OBS log: a missing file is logged by file name only (no folder or user name).
+- `docs/PLAYOUT-API.md` is the full current contract copy (Phase 2 sections included; the `contract` check passes). The
+  shared copy in `_tools` is edited by other agents, so recopy it before the final check if it changed.
+- Guide, wizard last page and README say where the key is made: EVO TV admin, Streams > Playout keys.
+- Left as is, with the reason: the startup shortcut line in the OBS log still names the Startup folder (it is what the
+  `startup` check reads, local only); scene names are still in the local OBS log ("live switch scene=").
+- Exit off air wait lowered from 1.5 s to 1 s after the first measurement showed 1.4 to 1.8 s extra; re-measured with a hung site: 2048 and 1767 ms against 854 ms (0.9 to 1.2 s extra). The check fails above 1.5 s extra.
+- Re-run after the review on the final DLL: recovery-stop, recovery-crash, studio, studio-extra, streak, startup, clock all OK. tools/small-tests.mjs was stale since v0.2.0 (the plugin rewrites settings.json with destinations on its first run, hiding the next apiBase); it now restores the v0.1.0 shape.
+- Test tool added: `tools/publish-multi-test.mjs` (run, removed, stop) and the `publish-multi` check. The portable OBS
+  holds the DLL copied by hand from `build_x64/RelWithDebInfo` (the install script was not used; the sandbox refused its
+  execution policy switch): copy `evotv-playout.dll` and `.pdb` to `obs-plugins/64bit` and `data/*` to
+  `data/obs-plugins/evotv-playout` before every live test, or the test runs the old build.
+
+## Phase 2: media list and two-way sync, v0.3.0 (8 December 2026)
+
+Asked: backend inbox 41 and plugin inbox 13 (owner: the website sets the EPG, the plugin shares the names of the videos
+it can reach, the schedule changes on either side reach the other); finished and tested on the owner's "yes commit and
+make sure to thoroughly finish up and test" (plugin inbox 14). Branch `feature/two-way-sync`.
+
+What it is (operator words in README "Media list and two-way sync"):
+
+| Piece | Where | Notes |
+|---|---|---|
+| Shared folders, folder ids that survive remove and add | `Settings::sharedFolders`, `folderIdMemory`, `SettingsDialog::addFolder` | overlapping folders refused |
+| Library scan and send | `LibraryService`, `Sync::scanFolders`, `libraryPayload` | own pool, stoppable; `shutdown()` at EXIT and unload; lengths by Media Foundation, cached by path, size, mtime (`library-cache.json`); folder watcher (max 1000 dirs) + every 10 min; sends only when the fingerprint changed |
+| Two-way sync | `SyncService`, `Sync::mergeRemote`, `pendingChanges`, `applyPushReply` | pull every 10 s (full pull every 10 min or when the window moves), merge by latest change, then push in chunks of 500; push 1.5 s after an edit; state per destination in `sync-<id>.json` |
+| What is still to send | `pendingChanges` | derived from the Rundown against the saved state, so it survives restarts and offline spells |
+| Refusals | `SyncService::pushChunk`, `Sync::splitChunk` | a 422 on a chunk cuts it in halves until the culprit is alone (about 2 x log2(n) requests); it is kept in `refused` (named in the dock) until edited, or until the website takes a new media list (a scene it did not know yet) |
+| Order | `LibraryService::acceptedBy` | a push waits until the website has the media list with the current scenes ("Waiting for the media list to reach the website"), or sending it failed for good |
+| Moved out of the window | `Sync::reconcileFullPull`, `Rundown::forgetSynced` | after a complete full pull, a programme the website held, unchanged here, not in the pull, was moved away there: forgotten here without a tombstone, back at its new time when the window reaches it |
+| Edits into the past | `pendingChanges` | the past is not offered, except a programme the website holds (an edit that moved it before today is still sent) |
+| Dock | `PlayoutDock` | lines "Two-way sync" and "Media list"; rows "From website" (45 s), "Website file, not found on this PC", "Scene missing" |
+
+Fixed while finishing (8 December 2026): a running scan could outlive the DLL at OBS exit; one-at-a-time mode never
+ended after the first refusal (would meet the website's 60 per minute rate limit); refusals did not say which
+programme; the sync state never forgot programmes (now `pruneState`). After the independent review (same day): a live
+block pushed before its scene reached the website was refused for good (now the push waits for the media list, and a
+new list clears refusals); a refused chunk of 500 went one request per change (now halved); a failed length
+measurement was cached as 0 for good; a programme the website moved out of the window kept airing at its old time here;
+an edit moving a programme into the past was never sent; the state file could be saved before the schedule it
+describes (the schedule is now saved first when a cycle changed it).
+
+Found in the WEBSITE by the tests here, fixed on backend branch `fix/playout-phase2-followups`:
+1. `readLibrary` read folders, files and scenes on three pool connections: a read during a send listed files under a
+   bare folder id with no scenes. Now one repeatable read transaction (backend test `playout-library-snapshot`).
+2. **Add programme crashed Channel schedule every time** (the picker's empty `search=` was dropped by `apiGet`, the route
+   answered with the folder view, the dialog read `files.length`). Now `view=files`. This is broken on production until
+   that branch ships.
+3. Playout keys page and backend `docs/PLAYOUT-API.md` described the plugin set up wrongly ("both abilities",
+   "EVO TV tab").
+
+Proof (GATES G43 to G49): sync unit 163; mock live (`sync-test.mjs main`, `check.mjs sync-live sync-privacy`); the real
+server code run locally (`sync-real-test.mjs`, `check.mjs sync-real`, 21 of 21: library, push, pull, website programme
+aired green by colour, live switch, deletions both ways, offline round with conflicts in both directions, older edit
+refused, tombstones, guide, revoke). Chrome walk of the three website pages on the local server, desktop and 390 px,
+with the plugin running against it: map a file, add a file programme, add a live block, copy a day, hand a day back;
+each reached the plugin within one pull. Test aids: `tools/sync-real-test.mjs ui` keeps OBS open for such a walk
+(`stop` ends it, cleanup signs in again and says what it did); `tools/shot-obs.py` photographs only the portable OBS
+window (PrintWindow, no focus taken).
+
+Dock and Settings walked by eye later the same day (GATES G47, screenshots sync-71 to sync-76); it found the Settings
+dialog taller than a 1080 px screen (OK and Cancel off screen), now a scrolling form. Not proven: the office PC and its real library; a real evotv.co key (production
+was never written to); more than a few hundred files; OBS 32.
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,360,202 bytes,
+SHA-256 5A48DD12788BF360C8E09144987DB0AAFC244CA13630A36A1F9FEDC0B3BD3E17 (v0.3.0, after the review fixes and the Settings dialog fix).
+Shipping order: backend `fix/playout-phase2-followups` to production first (the editor crash), then the plugin PR, then
+the release with this zip. Both need the owner's word.

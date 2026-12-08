@@ -1,5 +1,5 @@
 ; EVO TV Playout Setup (Inno Setup 6). Built by tools/package.mjs, which passes the defines below.
-;   /DAppVersion=0.1.0                version from buildspec.json
+;   /DAppVersion=0.2.0                version from buildspec.json
 ;   /DDllPath=...                     the built evotv-playout.dll
 ;   /DDataDir=...                     the plugin data folder
 ;   /DGuidePath=...                   the finished Install guide.html
@@ -14,7 +14,7 @@
 ;   /FAKENOOBS=1    pretend no OBS Studio is installed on this PC
 ; Also for IT: /OBSDIR="D:\OBS" installs into another OBS folder (silent installs too).
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef VcRedistVersion
   #define VcRedistVersion "14.52.37029"
@@ -485,7 +485,7 @@ begin
       'The plugin is in place and your schedule and settings were left alone.' + #13#10 + #13#10 +
       'What to do now:' + #13#10 +
       '1. Open OBS Studio. In the menu choose Docks > EVO TV Playout. The dock stays after that.' + #13#10 +
-      '2. In the dock press Settings. Choose the Filler video, type the EVO TV address, the Stream id and the Playout secret.' + #13#10 +
+      '2. In the dock press Settings. Choose the Filler video, then under Send to websites press Add, type the website address, paste the playout key (created in the EVO TV admin under Streams > Playout keys) and press Test connection.' + #13#10 +
       '3. In OBS, Scene Transitions: set the transition to Cut. Leave Studio Mode off unless you need it.' + #13#10 +
       '4. In Windows, Settings > Time & language > Date & time: turn on Set time automatically and pick the Lagos time zone, which Windows calls (UTC+01:00) West Central Africa.' + #13#10 +
       '5. Optional: in the dock Settings tick Open OBS when Windows starts.' + #13#10;

@@ -27,9 +27,17 @@ const startupTemp = join(test, "startup-temp");
 mkdirSync(startupTemp, { recursive: true });
 
 const pids = () => new Set(spawnSync("tasklist", ["/FI", "IMAGENAME eq obs64.exe", "/FO", "CSV", "/NH"], { encoding: "utf8" }).stdout.split("\n").map((l) => l.split(",")[1]?.replaceAll('"', "")).filter(Boolean));
+const legacyFields = (() => { // the v0.1.0 connection fields of the prepared file; the plugin drops them once it has migrated
+	try {
+		const c = JSON.parse(readFileSync(join(cfg, "settings.json"), "utf8"));
+		return Object.fromEntries(["streamId", "secretDpapi", "report"].filter((k) => k in c).map((k) => [k, c[k]]));
+	} catch { return {}; }
+})();
 const setSettings = (o) => {
 	const p = join(cfg, "settings.json");
-	writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), ...o }, null, 2));
+	let cur = JSON.parse(readFileSync(p, "utf8"));
+	if ("apiBase" in o) { cur = { ...cur, ...legacyFields }; delete cur.destinations; delete cur.version; delete cur.xmltv; } // back to the v0.1.0 shape: since v0.2.0 the plugin rewrites the file with destinations on its first run, which would hide the new apiBase
+	writeFileSync(p, JSON.stringify({ ...cur, ...o }, null, 2));
 };
 function newestLogText() {
 	const f = readdirSync(logDir).filter((x) => x.endsWith(".txt")).map((x) => ({ x, t: statSync(join(logDir, x)).mtimeMs })).sort((a, b) => b.t - a.t)[0];

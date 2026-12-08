@@ -169,6 +169,31 @@ private:
 // Text for the result of a month copy: how many items, and the skipped days listed.
 QString monthCopyReport(const CopyReport &rep, int months);
 
+// Add or edit one destination (a website that follows docs/PLAYOUT-API.md). The key field is write only:
+// it never shows the saved key, only its last 4 characters.
+class QNetworkAccessManager;
+class DestinationDialog : public QDialog {
+	Q_OBJECT
+public:
+	DestinationDialog(const Destination &d, QWidget *parent = nullptr);
+	Destination result() const { return m_dest; }
+	void accept() override;
+
+private slots:
+	void testConnection();
+
+private:
+	Destination m_dest;
+	QLineEdit *m_name, *m_url, *m_key, *m_stream;
+	QCheckBox *m_enabled, *m_schedule, *m_now, *m_library, *m_sync;
+	QSpinBox *m_days;
+	QStringList m_scopes; // from the last Test connection
+	QLabel *m_result;
+	QPushButton *m_test;
+	QNetworkAccessManager *m_net;
+	quint64 m_testGen = 0;
+};
+
 class SettingsDialog : public QDialog {
 	Q_OBJECT
 public:
@@ -177,9 +202,21 @@ public:
 
 private slots:
 	void browse();
+	void browseXmltv();
+	void addDest();
+	void editDest();
+	void removeDest();
+	void addFolder();
+	void removeFolder();
 
 private:
-	QLineEdit *m_filler, *m_fillerTitle, *m_api, *m_stream, *m_secret;
-	QCheckBox *m_report, *m_restart, *m_startup;
-	bool m_hadSecret;
+	void fillDests();
+	void fillFolders();
+	QListWidget *m_folderList = nullptr;
+	QList<Sync::SharedFolder> m_folders;
+	QLineEdit *m_filler, *m_fillerTitle, *m_xmlFolder, *m_xmlChannel;
+	QCheckBox *m_restart, *m_startup, *m_xmlOn;
+	QSpinBox *m_xmlDays;
+	QListWidget *m_destList;
+	QList<Destination> m_dests;
 };
