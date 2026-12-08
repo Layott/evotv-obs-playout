@@ -73,7 +73,37 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
   EVIDENCE: PARTIAL. README (operator guide, updated 7 Dec), work log, inbox and docs/HANDOVER.md written. Project memory was NOT written by this agent (the lead owns the memory pointer)
 
 - [ ] G16: Backend keeps the copy of the rundown for the TV guide (endpoint + guide), on a branch with a PR
-  EVIDENCE: ABANDON: G16 backend copy of the rundown is outside this build brief (plugin only), not started
+  EVIDENCE: - [x] G35: The contract copy in docs/PLAYOUT-API.md is the shared contract, unchanged
+  CHECK: node tools/check.mjs contract
+  EXPECT: /OK contract identical to the shared copy/
+  EVIDENCE: OK contract identical to the shared copy (the plugin follows it; nothing in it was edited)
+
+- [x] G36: Payload builder, window, UTC, no paths, splitting, XMLTV writer, settings migration from v0.1.0, retry and reply decisions are unit tested
+  CHECK: node tools/check.mjs publish
+  EXPECT: /OK publish \d+ passed, 0 failed/
+  EVIDENCE: OK publish 136 passed, 0 failed (Lagos, New York DST window, 12001 items give 3 requests of at most 5000, 70 days give 62 + 8, escaping of & < > quotes, zone offsets +0100 -0500 -0400 +0530, v0.1.0 file migrated with the same secret, key never in the saved file, 401 403 422 never retried, 503 retried at 2 5 15 60 120 s, Retry-After honoured and capped). Proven both ways: with decideRetry made to retry everything the check printed FAIL lines, restored it printed OK.
+
+- [x] G37: Live in the portable OBS 33.0.3 against tools/mock-site.mjs: the window is stored, a deleted item reaches the site, a revoked key shows the refusal in the dock, 503 503 then success shows the backoff, now airing and off air arrive, no path, scene or key leaves the PC
+  CHECK: node tools/check.mjs publish-live
+  EXPECT: /OK publish-live window 14 d/
+  EVIDENCE: OK publish-live window 14 d, 3 stored, edit reached the site, 401 after revoke, retry 503 503 200 at 2.0 s and 5.0 s, off air sent, no path or key leaked. Dock screenshots docs/screenshots/60 (Last sent 02:34, OK, XMLTV saved), 62 (Test connection: Connected to Mock Channel as Studio PC), 63 and 65 ("Not sent at 02:35: Refused (HTTP 401): That playout key is missing, unknown or revoked."). Proven both ways with doctored copies of the mock log (a ".mp4" in a title, the 401 removed, the off air message removed: each printed FAIL). Found while proving: no "streaming stopped" event reaches the plugin at OBS exit, so the exit hook sends off air itself.
+
+- [x] G38: A v0.1.0 settings file keeps working: migrated to one legacy destination, the old endpoint and the old body, no schedule sent, old file kept
+  CHECK: node tools/check.mjs publish-legacy
+  EXPECT: /OK publish-legacy/
+  EVIDENCE: OK publish-legacy 2 reports to the old endpoint with the v0.1.0 body, settings migrated, old file kept (OBS log: "settings from v0.1.0 migrated"; body fields durationMin, live, startedAt, streamId, subtitle, title; Authorization with the old secret accepted). The earlier gates still pass on the new build: takes, black, live, nowairing, secret (the secret check now reads destinations[].keyDpapi), inout.
+
+- [x] G39: XMLTV file: well formed, times with the zone offset, the same programmes and times the site stored
+  CHECK: node tools/check.mjs xmltv
+  EXPECT: /OK xmltv \d+ programmes, well formed/
+  EVIDENCE: OK xmltv 2 programmes, well formed, times with zone offset, same programmes and times as the site stored (the file read by System.Xml with no DTD resolution; a mid run copy with 5 programmes, title Tom &amp; Jerry &lt;S1&gt; &quot;quoted&quot;, is _test/xmltv-midrun-escaping.xml.txt)
+
+- [x] G40: Version 0.2.0 packaged as a NEW revision, Revision 1 untouched
+  CHECK: node tools/check.mjs package guide installer
+  EXPECT: /OK package \d+ bytes/
+  EVIDENCE: OK package 39216236 bytes F7CCC38EBDC67BCCCA356BF417084D41B3F37B03BB4AFEF366EC3CE260AD9838 (release/EVO TV Playout 7 December 2026/Revision 2, 8 December 2026/EVO TV Playout.zip; Revision 1 still 39,125,378 bytes, dated 02:12). OK guide standalone, OK installer (install, upgrade, uninstall in a fake OBS folder).
+
+ABANDON: G16 backend copy of the rundown is outside this build brief (plugin only), not started
 
 - [x] G17: In and out points per file item: JSON v1 loads, v2 round trips, offset math, resume with an in point, out earlier than the slot end, copy carries them; on air the picture starts at the in point and the item stops at its out point
   CHECK: node tools/check.mjs unit inout

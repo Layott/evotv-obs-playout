@@ -247,6 +247,10 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		g->engine->restart();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		if (obs_frontend_streaming_active()) { // no "streaming stopped" event reaches us at exit: say off air now, wait at most 1.5 s
+			g->nowAiring->reportOffAir();
+			g->nowAiring->waitOffAir(1500);
+		}
 		g->engine->shutdown();
 		saveRundown();
 		g->settings.wasStreaming = false; // a clean exit: not a crash

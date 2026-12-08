@@ -1,4 +1,4 @@
-# EVO TV Playout plugin: handover (8 December 2026)
+# EVO TV Playout plugin: handover (8 December 2026, v0.2.0 section at the end)
 
 ## What it does
 
@@ -28,7 +28,7 @@ Foundation, `src/media-probe.cpp`).
 
 ## Install on the office PC
 
-Packaged on 8 December 2026 (inbox row 10): one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December
+Packaged on 8 December 2026 (inbox row 10; v0.2.0 is Revision 2, 39,216,236 bytes, SHA-256 F7CCC38EBDC67BCCCA356BF417084D41B3F37B03BB4AFEF366EC3CE260AD9838; Revision 1 is v0.1.0 and was released): one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December
 2026/EVO TV Playout.zip` (release/ is not in git). Copy it to the PC, unzip, run the Setup, read `Install guide.html`.
 Rebuild: `node tools/package.mjs --rebuild` (needs Inno Setup 6, `winget install JRSoftware.InnoSetup`; the Microsoft
 VC++ runtime is downloaded once into installer/prereq and pinned by SHA-256 in installer/vc-redist.json).
@@ -183,3 +183,28 @@ Proven by hand: the real Setup wizard (every page) into a clean OBS 33.0.3 copy,
 Incident: while testing the VC++ boundary from Git Bash, the path conversion turned `/DRYRUN=1` into a file path, so Setup ran the real vc_redist once on the reviewer's own PC (a PC that already had 14.50; it now has Microsoft's 14.52.37029, backward compatible). Test switches must be run with `MSYS_NO_PATHCONV=1`. Lesson: never pass `/SWITCH` arguments through Git Bash without it.
 
 Not run: elevated ProgramData install (needs UAC; the Setup self-elevates, `PrivilegesRequired=admin` with `commandline` override, default folder confirmed on the page and in the code), Windows N, a clean PC with no VC++ runtime (a 14.40 PC was only simulated by the dry run), SmartScreen (Setup is unsigned).
+
+## v0.2.0: publish the schedule to any website, XMLTV export (8 December 2026, inbox row 12)
+
+Owner, 8 December 2026: "how does the website get the EPG so it's in sync and can it work with any website not only evotv? Let's set it to work with any website and then we can then connect it to evotv website through API so only authorized persons can send to the website using it". Branch `feature/publish-schedule` (from origin/dev), PR to dev. The shared contract is `docs/PLAYOUT-API.md` (copied unchanged from `_tools/PLAYOUT-API-contract.md`; `check.mjs contract` fails if they differ). A second agent builds evotv.co's side against the same file.
+
+Model ownership: `Settings` owns the destinations and their DPAPI keys (`Destination`, settings.json version 2). `publish-core` (Qt Core only) owns what airs, the payloads, the window splitting, XMLTV text, reply reading and the retry decision: every other file calls it. `Publisher` runs the schedule sends and the XMLTV write, `NowAiring` runs the now-airing sends (one pending state per destination), `PublishStatus` holds the per destination lines the dock shows, `PlayoutHttp` is the one HTTP helper (Bearer header, no redirects, 15 s timeout).
+
+| Piece | Where | Notes |
+|---|---|---|
+| Destinations | `src/settings.*`, `DestinationDialog` and `SettingsDialog` in `src/dialogs.*` | name, address, key (write only, last 4 shown), send schedule, send now airing, days ahead (1 to 62, default 14), enabled. Test connection = GET whoami. Address rule `Publish::baseUrlAllowed`: https, or http for localhost only. |
+| Migration | `Settings::fromJson` | no `destinations` key = v0.1.0 file: apiBase, streamId, secretDpapi, report become one `legacy` destination (now airing only, old endpoint, old body, old retries 2/5/15 s). settings.json is rewritten as v2 at once and the old file kept as `settings.json.v0.1.0.bak`. |
+| What airs | `Publish::programmes` | sweep over item boundaries, latest start wins, same start = later in the list (exactly `Rundown::onAirAt`, tested against it minute by minute). An item a nested one interrupts comes back as a second programme with a derived UUID v5 id. Zero length items are skipped. Window: today 00:00 local to local midnight N days later; start inside the window. |
+| Splitting | `Publish::splitWindow` | at most 5000 items and 62 days per request; chunks cover the window back to back; an empty window is still one request. A DST fall-back 62 day window is 62 days + 1 h, so it goes as two requests. |
+| Triggers | `Publisher` | rundown change (5 s debounce), 3 s after start, every 10 min, Settings OK. A newer run bumps a generation number so an older retry is dropped. Chunks go in order; a retry resumes at the failed chunk. |
+| Retry | `Publish::decideRetry` | network error, 5xx, 408: 2, 5, 15, 60, 120 s then stop; 429: Retry-After (default 30 s, 1 to 300 s); other 4xx never retried. |
+| XMLTV | `Publish::xmltv`, `Publisher::writeXmltv` | `<channel>.playout.xml` in the chosen folder via QSaveFile. No DOCTYPE on purpose (a validator would try to fetch xmltv.dtd). |
+| Dock | `PlayoutDock::refreshPublish` | one line per destination, orange when something failed. |
+| Off air | `NowAiring::reportOffAir`, `waitOffAir` | `{live:false}` to non legacy destinations at STREAMING_STOPPED and, because OBS delivers no stopped event at exit, at EXIT (waits at most 1.5 s). |
+| Clock check | `Settings::clockBase` | HEAD to the first enabled destination (it used to be the single EVO TV address). |
+
+Wrong turns kept: the first off air design relied on STREAMING_STOPPED alone; the live run showed no such event at OBS exit (log: "Output stopping", then unloaded), so the exit hook was added. The first privacy check matched "layo" inside "Playout" in the generator string (case insensitive); the check is now case sensitive for LAYO. Overlap trimming first cut an earlier item at the later start and dropped the rest; a nested item must give the outer item back after it ends, so the sweep was used.
+
+Proof (portable OBS 33.0.3, mock site on 127.0.0.1:8090, nothing sent to evotv.co): see GATES.md G35 to G39. Screenshots 60 to 65 in `docs/screenshots`. Test aids: `tools/mock-site.mjs` (implements the contract: Bearer auth, envelope, FORBIDDEN_CHANNEL, every INVALID_BODY rule, RATE_LIMITED, window replace; plus loopback-only `/_admin/*` aids that are NOT part of the contract), `tools/publish-test.mjs`.
+
+Not proven: any real website (evotv.co's side was being built in parallel and was not contacted); https against a real certificate (only http to localhost ran); a 429 with Retry-After live (unit tested only); more than 5000 items live (unit tested: 12001 items give 3 requests); a destination switched off or removed while a retry is waiting (code path drops the job, not run live); several destinations at once live; OBS 32; the elevated Setup with this version on a clean PC; the v0.2.0 zip was built and checked but not installed by hand on another PC. The dock's "Now airing" line for a legacy destination was seen only through the mock.

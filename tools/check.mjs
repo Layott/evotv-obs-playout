@@ -3,6 +3,7 @@
 // Names: branch built unit dashes obslog takes black live resume inout nowairing secret ui-rules
 //        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
 //        package guide installer   (the packaging gates, G32 to G34)
+//        publish contract publish-legacy publish-live xmltv   (schedule publishing, G35 to G39)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -117,7 +118,10 @@ const checks = {
 
 	package() {
 		const ver = JSON.parse(readFileSync(join(ROOT, "buildspec.json"), "utf8")).version;
-		const zip = join(ROOT, "release", "EVO TV Playout 7 December 2026", "Revision 1, 8 December 2026", "EVO TV Playout.zip");
+		// the newest revision of the set (highest number): that is the one that is about to be sent
+		const setDir = join(ROOT, "release", "EVO TV Playout 7 December 2026");
+		const revs = existsSync(setDir) ? readdirSync(setDir).filter((d) => /^Revision \d+, /.test(d)).sort((a, b) => parseInt(a.slice(9)) - parseInt(b.slice(9))) : [];
+		const zip = join(setDir, revs.at(-1) || "Revision 0", "EVO TV Playout.zip");
 		if (!existsSync(zip)) return fail("zip missing: " + zip + " (run node tools/package.mjs)");
 		const tar = join(process.env.SystemRoot || "C:/Windows", "System32", "tar.exe");
 		const list = execFileSync(tar, ["-tf", zip], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
@@ -150,6 +154,119 @@ const checks = {
 		walk(join(tmp, "EVO TV Playout"));
 		if (leaks.length) return fail("build machine paths or names inside the zip: " + leaks.join(", "));
 		console.log("OK package " + size + " bytes " + createHash("sha256").update(readFileSync(zip)).digest("hex").toUpperCase());
+	},
+	publish() {
+		const exe = join(ROOT, "build_x64", "RelWithDebInfo", "publish-tests.exe");
+		if (!existsSync(exe)) return fail("no test executable at " + exe);
+		const r = spawnSync(exe, [], { encoding: "utf8" });
+		const m = /OK publish (\d+) passed, 0 failed/.exec(r.stdout || "");
+		if (r.status !== 0 || !m) return fail("publish tests failed:\n" + r.stdout + r.stderr);
+		console.log(m[0]);
+	},
+	contract() {
+		const mine = join(ROOT, "docs", "PLAYOUT-API.md");
+		if (!existsSync(mine)) return fail("docs/PLAYOUT-API.md is missing");
+		const theirs = resolve(ROOT, "..", "_tools", "PLAYOUT-API-contract.md");
+		const norm = (f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
+		if (existsSync(theirs) && norm(mine) !== norm(theirs)) return fail("docs/PLAYOUT-API.md differs from the shared contract in _tools (the contract is binding, do not edit the copy)");
+		for (const must of ["/api/playout/v1/schedule", "/api/playout/v1/now-airing", "/api/playout/v1/whoami", "XMLTV"])
+			if (!norm(mine).includes(must)) return fail("the contract copy lacks " + must);
+		console.log("OK contract " + (existsSync(theirs) ? "identical to the shared copy" : "present (shared copy not found)"));
+	},
+	"publish-legacy"() {
+		const f = join(TEST, "mock-publish-legacy.jsonl");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/publish-test.mjs legacy)");
+		const rows = readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const legacy = rows.filter((r) => r.path === "/api/internal/now-airing" && r.method === "POST");
+		if (!legacy.length) return fail("nothing reached the old endpoint /api/internal/now-airing");
+		if (legacy.some((r) => r.httpStatus !== 200)) return fail("the old endpoint refused a v0.1.0 report");
+		const keys = ["durationMin", "live", "startedAt", "streamId", "subtitle", "title"].join(",");
+		for (const r of legacy) {
+			if (Object.keys(r.body).sort().join(",") !== keys) return fail("the legacy body changed shape: " + Object.keys(r.body).join(","));
+			if (r.body.streamId !== "test-stream" || r.body.live !== true) return fail("the legacy body has the wrong streamId or live");
+		}
+		if (rows.some((r) => r.path.startsWith("/api/playout/v1/"))) return fail("a legacy destination must not call the new endpoints");
+		const sf = join(TEST, "publish-legacy-settings.json");
+		const bak = join(TEST, "publish-legacy-settings.v0.1.0.bak");
+		if (!existsSync(sf) || !existsSync(bak)) return fail("settings evidence missing (re-run the legacy phase)");
+		const now = JSON.parse(readFileSync(sf, "utf8"));
+		const old = JSON.parse(readFileSync(bak, "utf8"));
+		if (!old.apiBase || old.destinations) return fail("the .v0.1.0.bak is not the old file");
+		if (now.version !== 2 || now.destinations?.length !== 1 || !now.destinations[0].legacy || now.destinations[0].streamId !== "test-stream" || "secretDpapi" in now) return fail("the migrated settings are wrong");
+		console.log(`OK publish-legacy ${legacy.length} reports to the old endpoint with the v0.1.0 body, settings migrated, old file kept`);
+	},
+	"publish-live"() {
+		const f = process.env.MOCK_LOG_NEW || join(TEST, "mock-publish-new.jsonl");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/publish-test.mjs new)");
+		const text = readFileSync(f, "utf8");
+		const rows = text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const sched = rows.filter((r) => r.path === "/api/playout/v1/schedule");
+		const ok = sched.filter((r) => r.httpStatus === 200);
+		if (!ok.length) return fail("no schedule was stored");
+		const first = ok[0];
+		const span = (Date.parse(first.window.to) - Date.parse(first.window.from)) / 3600000;
+		if (Math.abs(span - 14 * 24) > 1.01) return fail("the window is " + span + " h, not 14 days");
+		if (!first.titles.includes('Tom & Jerry <S1> "quoted"')) return fail("the first programme is missing or mangled: " + first.titles.join(" | "));
+		if (first.titles.includes("Outside the 14 day window")) return fail("an item outside the window was sent");
+		if (first.generator !== "EVO TV Playout 0.2.0") return fail("generator is " + first.generator);
+		// an edit in the dock reached the site: a later request with fewer items
+		const smaller = ok.slice(1).find((r) => r.items < first.items);
+		if (!smaller) return fail("no later schedule with a deleted item reached the site");
+		// the revoked key was refused and the refusal was a 401 UNAUTHORIZED
+		const rev = rows.findIndex((r) => r.admin === "revoke");
+		const refused = rows.slice(rev + 1).find((r) => r.path === "/api/playout/v1/schedule" && r.httpStatus === 401);
+		if (rev < 0 || !refused || refused.code !== "UNAUTHORIZED") return fail("no 401 UNAUTHORIZED after the key was revoked");
+		// retry with backoff: 503, 503, then 200, about 2 s and 5 s apart
+		const idx = sched.findIndex((r, i) => r.httpStatus === 503 && sched[i + 1]?.httpStatus === 503 && sched[i + 2]?.httpStatus === 200);
+		if (idx < 0) return fail("no 503, 503, 200 retry sequence");
+		const t = (i) => Date.parse(sched[i].at);
+		const g1 = (t(idx + 1) - t(idx)) / 1000, g2 = (t(idx + 2) - t(idx + 1)) / 1000;
+		if (Math.abs(g1 - 2) > 0.8 || Math.abs(g2 - 5) > 0.8) return fail(`retries were ${g1.toFixed(1)} s and ${g2.toFixed(1)} s apart, expected 2 and 5`);
+		if (!rows.some((r) => r.path === "/api/playout/v1/whoami" && r.httpStatus === 200)) return fail("no Test connection (whoami) reached the site");
+		const now = rows.filter((r) => r.path === "/api/playout/v1/now-airing");
+		const on = now.find((r) => r.body?.live === true && r.body.itemId && r.body.kind && r.body.endsAt);
+		if (!on) return fail("no now-airing with live, itemId, kind and endsAt");
+		if (!now.some((r) => r.body?.live === false && Object.keys(r.body).length === 1 && r.httpStatus === 200)) return fail("no off air message ({live:false}) at the end");
+		// privacy: no file path, scene name or user folder in anything the site received, and never the whole key
+		const leaks = { test: (t) => /\.mp4|[A-Za-z]:[\\/]|Test Live|sweez/i.test(t) || /LAYO/.test(t) };
+		for (const r of rows) if (r.body && leaks.test(JSON.stringify(r.body))) return fail("a path, scene or user name was sent: " + JSON.stringify(r.body).slice(0, 120));
+		if (text.includes("0123456789abcdef")) return fail("the whole key is in the mock log");
+		const ids = new Set(rows.filter((r) => r.auth).map((r) => r.auth));
+		if ([...ids].some((a) => a !== "****cdef")) return fail("a request came with an unexpected key: " + [...ids].join(","));
+		const log = readLog();
+		if (log && /0123456789abcdef|evo_pk_test/.test(log.text)) return fail("the key is in the OBS log");
+		console.log(`OK publish-live window 14 d, ${ok.length} stored, edit reached the site, 401 after revoke, retry 503 503 200 at ${g1.toFixed(1)} s and ${g2.toFixed(1)} s, off air sent, no path or key leaked`);
+	},
+	xmltv() {
+		const dir = join(TEST, "xmltv");
+		const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".xml")) : [];
+		if (files.length !== 1) return fail("expected one XMLTV file in " + dir + ", found " + files.length);
+		const file = join(dir, files[0]);
+		const ps = spawnSync("powershell", ["-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $x = New-Object System.Xml.XmlDocument; $x.XmlResolver = $null; $x.Load($env:XML_FILE); 'WELLFORMED ' + $x.DocumentElement.Name"], { encoding: "utf8", env: { ...process.env, XML_FILE: file } });
+		if (!/WELLFORMED tv/.test(ps.stdout || "")) return fail("not well formed XML with a tv root: " + (ps.stderr || ps.stdout));
+		const xml = readFileSync(file, "utf8");
+		if (DASH.test(xml)) return fail("a dash in the XMLTV file");
+		const channels = [...xml.matchAll(/<channel id="([^"]+)">/g)].map((m) => m[1]);
+		if (channels.length !== 1) return fail("expected one channel");
+		const progs = [...xml.matchAll(/<programme start="([^"]+)" stop="([^"]+)" channel="([^"]+)">\s*<title>([^<]*)<\/title>/g)];
+		const total = (xml.match(/<programme /g) || []).length;
+		if (progs.length !== total) return fail("a programme without a title");
+		const re = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d) ([+-])(\d\d)(\d\d)$/;
+		const parse = (s) => { const m = re.exec(s); if (!m) return NaN; const off = (m[7] === "-" ? -1 : 1) * (+m[8] * 60 + +m[9]); return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) - off * 60000; };
+		for (const p of progs) {
+			if (p[3] !== channels[0]) return fail("a programme for another channel");
+			if (!(parse(p[2]) > parse(p[1]))) return fail("bad times " + p[1] + " " + p[2]);
+		}
+		const sf = join(TEST, "publish-new-state.json");
+		if (!existsSync(sf)) return fail("no " + sf + " (run the new phase to the end)");
+		const stored = JSON.parse(readFileSync(sf, "utf8")).store;
+		if (stored.length !== progs.length) return fail(`the site stored ${stored.length} programmes, the file has ${progs.length}`);
+		const unesc = (t) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+		for (let i = 0; i < stored.length; i++) {
+			if (unesc(progs[i][4]) !== stored[i].title) return fail("programme " + i + " differs from what the site stored");
+			if (parse(progs[i][1]) !== Date.parse(stored[i].start) || parse(progs[i][2]) !== Date.parse(stored[i].end)) return fail("times of programme " + i + " differ from what the site stored");
+		}
+		console.log(`OK xmltv ${progs.length} programmes, well formed, times with zone offset, same programmes and times as the site stored`);
 	},
 	guide() {
 		const tmp = join(ROOT, "_test", "zip-verify", "EVO TV Playout", "Install guide.html");
@@ -274,8 +391,10 @@ const checks = {
 		if (!existsSync(f)) return fail("no settings file at " + f);
 		const t = readFileSync(f, "utf8");
 		const j = JSON.parse(t);
-		if (!j.secretDpapi || j.secretDpapi.length < 40) return fail("no encrypted secret in settings");
-		if (j.secret) return fail("a plain secret key exists in settings");
+		// v0.2.0 keeps every key in destinations[].keyDpapi (a v0.1.0 file had secretDpapi, migrated on first load)
+		const blobs = (j.destinations || []).map((d) => d.keyDpapi).concat(j.secretDpapi ? [j.secretDpapi] : []).filter(Boolean);
+		if (!blobs.length || blobs.some((b) => b.length < 40)) return fail("no encrypted secret in settings");
+		if (j.secret || (j.destinations || []).some((d) => d.key || d.secret)) return fail("a plain secret key exists in settings");
 		if (existsSync(sf)) {
 			const secret = readFileSync(sf, "utf8").trim();
 			if (secret && t.includes(secret)) return fail("the plain secret appears in settings.json");

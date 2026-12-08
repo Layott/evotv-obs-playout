@@ -24,6 +24,8 @@ public:
 	void resend();
 	// Streaming stopped: tell the (non legacy) destinations the channel is off air, once.
 	void reportOffAir();
+	// At exit: wait (event loop running) up to maxMs for the off air messages to leave. True when none are left in flight.
+	bool waitOffAir(int maxMs);
 	bool hasLast() const { return m_hasLast; }
 
 private:
@@ -45,6 +47,7 @@ private:
 	} m_last;
 	bool m_hasLast = false;
 	quint64 m_generation = 0;
+	int m_offInFlight = 0;
 	QHash<QString, Pending> m_pending;
 	QNetworkAccessManager m_net;
 	const Settings *m_settings;

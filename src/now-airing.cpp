@@ -6,6 +6,8 @@
 #include "settings.hpp"
 
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimeZone>
@@ -111,7 +113,12 @@ void NowAiring::attempt(const QString &destId)
 	const quint64 gen = pit->gen;
 	const QByteArray body = pit->body;
 	const QString title = m_last.title;
-	PlayoutHttp::send(m_net, this, "POST", url, d.key(), body, [this, destId, gen, title, name = d.name, legacy = d.legacy](const HttpResult &r) {
+	const bool off = !pit->needStreaming;
+	if (off)
+		++m_offInFlight;
+	PlayoutHttp::send(m_net, this, "POST", url, d.key(), body, [this, destId, gen, title, off, name = d.name, legacy = d.legacy](const HttpResult &r) {
+		if (off)
+			--m_offInFlight;
 		auto it = m_pending.find(destId);
 		const bool ok = r.status >= 200 && r.status < 300;
 		blog(LOG_INFO, "[evotv-playout] now-airing destination=\"%s\" status=%d title=\"%s\"%s", name.toUtf8().constData(), r.status,
@@ -150,4 +157,16 @@ void NowAiring::attempt(const QString &destId)
 		}
 		it->timer->start(delay);
 	});
+}
+
+bool NowAiring::waitOffAir(int maxMs)
+{
+	QElapsedTimer t;
+	t.start();
+	while (m_offInFlight > 0 && t.elapsed() < maxMs) {
+		QEventLoop loop;
+		QTimer::singleShot(50, &loop, &QEventLoop::quit);
+		loop.exec();
+	}
+	return m_offInFlight == 0;
 }

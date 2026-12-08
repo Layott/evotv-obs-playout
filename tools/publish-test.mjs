@@ -107,5 +107,9 @@ writeFileSync(join(test, `publish-${phase}-state.json`), st);
 mock.kill();
 await sleep(300);
 copyFileSync(join(test, `mock-site-${PORT}.jsonl`), join(test, `mock-publish-${phase}.jsonl`));
+if (phase === "legacy") {
+	copyFileSync(join(cfg, "settings.json"), join(test, "publish-legacy-settings.json"));
+	copyFileSync(join(cfg, "settings.json.v0.1.0.bak"), join(test, "publish-legacy-settings.v0.1.0.bak"));
+}
 rmSync(STOP, { force: true });
 console.log("done");

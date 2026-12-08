@@ -1081,6 +1081,8 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), 
 	// Destinations
 	m_destList = new QListWidget;
 	m_destList->setMinimumHeight(90);
+	m_destList->setWordWrap(true);
+	m_destList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	auto *add = new QPushButton("Add");
 	auto *edit = new QPushButton("Edit");
 	auto *rem = new QPushButton("Remove");
