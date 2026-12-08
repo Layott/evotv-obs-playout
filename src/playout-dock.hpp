@@ -15,6 +15,7 @@ struct Settings;
 class PlayoutEngine;
 class ClockCheck;
 class CalendarView;
+class Updater;
 
 class DropTable : public QTableWidget {
 	Q_OBJECT
@@ -32,7 +33,8 @@ protected:
 class PlayoutDock : public QWidget {
 	Q_OBJECT
 public:
-	PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, QWidget *parent = nullptr);
+	PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, Updater *updater,
+		    QWidget *parent = nullptr);
 	void openSettings();
 	QTabWidget *tabs() const { return m_tabs; }
 	CalendarView *weekView() const { return m_week; }
@@ -56,6 +58,7 @@ private slots:
 	void copyMonth();
 	void refreshClock();
 	void refreshPublish();
+	void refreshUpdate();
 	void clearDay();
 
 private:
@@ -73,6 +76,9 @@ private:
 	QLabel *m_onAir, *m_next, *m_zone, *m_hint, *m_clockWarn, *m_publish;
 	PublishStatus *m_status;
 	ClockCheck *m_clockCk;
+	Updater *m_updater;
+	QLabel *m_updateText;
+	QPushButton *m_updateBtn;
 	QTabWidget *m_tabs;
 	CalendarView *m_week, *m_month;
 	QPushButton *m_auto;

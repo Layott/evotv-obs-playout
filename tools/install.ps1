@@ -25,6 +25,10 @@ Copy-Item $dll $binDir -Force
 $pdb = Join-Path $Build "evotv-playout.pdb"
 if (Test-Path $pdb) { Copy-Item $pdb $binDir -Force }
 Copy-Item (Join-Path $data "*") $dataDir -Recurse -Force
+# The Install update button's helper is a built file (not in data/ in git): it ships in the data folder.
+$helper = Join-Path $Build "evotv-playout-updater.exe"
+if (-not (Test-Path $helper)) { throw "Build the plugin first: $helper not found" }
+Copy-Item $helper $dataDir -Force
 Write-Host "Installed EVO TV Playout:"
 Write-Host "  $binDir\evotv-playout.dll"
 Write-Host "  $dataDir"

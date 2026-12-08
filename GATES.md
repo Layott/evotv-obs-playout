@@ -254,3 +254,65 @@ ABANDON: G16 backend copy of the rundown is outside this plugin brief, not start
   CHECK: node tools/check.mjs https
   EXPECT: OK https
   EVIDENCE: OK https backend schannel, clock check offset=-1278 ms rtt=956 ms against https://api.evotv.co. Proven both ways: with the qt-plugins folder removed from the portable OBS the same run logged "tls backends= active= supports=0" and "clock check: no Date header (TLS initialization failed)", the owner's exact error. Every earlier test ran over plain http to a local server, which is how this was missed. Package Revision 4 (v0.3.1) 39531822 bytes 2DA98E340A4A014BE54164029CD8B7E140D3838DC9E8BBC3334A947B660F0F85, requires data/qt-plugins/tls/qschannelbackend.dll
+
+## Install update button, v0.4.0 (8 December 2026, owner: "build the Install update button exactly per inbox row 16")
+
+Scope: the plugin checks GitHub's latest release at OBS start and every 24 h; the dock offers "Update x.y.z available" with an Install update button (never automatic); pressing it downloads the zip, checks SHA-256 against GitHub's asset digest, refuses while streaming, and a small helper waits for OBS to close, runs the Setup silently for the same OBS folder and reopens OBS with the schedule and key kept. Proven with a local fake release feed in the portable OBS 33.0.3.
+
+- [x] G54: Work is on feature/install-update-button (cut from dev after v0.3.1 shipped), never on dev or main
+  CHECK: git rev-parse --abbrev-ref HEAD
+  EXPECT: feature/install-update-button
+  EVIDENCE: feature/install-update-button
+
+- [x] G55: The update rules are unit tested, proven both ways: feed parse (tag, the zip asset by name, "sha256:" digest of 64 hex, drafts and prereleases ignored, a missing or malformed digest refused), version compare, a test feed only on a loopback address, download address rules, the install target from the plugin's own path (standard ProgramData install or an OBS folder), the Setup arguments (/CURRENTUSER only for a per user install, /OBSDIR only for an OBS folder), relaunch arguments without --startstreaming, the helper's result file
+  CHECK: node tools/check.mjs update-unit
+  EXPECT: /OK update-unit \d+ passed, 0 failed/
+  EVIDENCE: OK update-unit 107 passed, 0 failed
+
+- [x] G56: The helper (evotv-playout-updater.exe) is a separate small exe that needs no VC++ runtime DLL, ships in the plugin's data folder (Setup and the manual install), and is copied to a temp folder before it runs (Setup replaces the original)
+  CHECK: node tools/check.mjs update-helper
+  EXPECT: OK update-helper
+  EVIDENCE: OK update-helper 214528 bytes, imports SHELL32.dll bcrypt.dll KERNEL32.dll (no runtime DLL); OK helper-selftest 26 passed, 0 failed
+
+- [x] G57: At OBS start the plugin asks the release feed and logs the answer, and asks again on its timer (24 h; the test shortens it only for a loopback feed)
+  CHECK: node tools/check.mjs update-e2e
+  EXPECT: OK update-e2e
+  EVIDENCE: OK update-e2e 25 observations (2026-12-08T20:16:19.455Z): old-installed, old-loaded, old-schedule-and-key, check-at-start, check-repeats-on-timer, dock-offers-update, nothing-downloaded-before-press, 
+
+- [x] G58: The dock shows "Update 0.4.1 available" with an Install update button; nothing is downloaded before the button is pressed (the feed's log has no asset request until then); screenshot of the dock
+  EVIDENCE: update-e2e 2026-12-08T20:16:19Z: dock-offers-update (UI Automation read "Text Update 0.4.1 available / Button Install update" in the dock), nothing-downloaded-before-press (2 feed requests, 0 downloads before the press). Screenshot docs/screenshots/update-81-available.png (the dock, line and button under the status). The dock must be open (Docks > EVO TV Playout): a plugin's dock starts hidden in OBS 33
+
+- [x] G59: Refused while streaming: with OBS streaming to a local RTMP listener, Install update says to stop streaming first, downloads nothing, OBS keeps streaming
+  EVIDENCE: update-e2e: refused-while-streaming: OBS streaming to a local ffmpeg RTMP listener (started through obs-websocket of the test copy), Install update pressed: log "update refused while streaming (on press)", box "Stop streaming first.", 0 downloads, still streaming afterwards. Screenshot docs/screenshots/update-82-refused-streaming.png. Recording is refused the same way (code path shared, not driven by the test)
+
+- [x] G60: A wrong digest is refused: the feed publishes a wrong SHA-256, the download is thrown away with a message that names the mismatch, OBS is not closed, the installed DLL is unchanged and Setup never ran
+  EVIDENCE: update-e2e: wrong-digest-refused: feed published sha256 0000...; the zip came through the fake GitHub's 302 redirect, log "update checksum mismatch: got sha256 <real>, GitHub says 0000...", dock (orange) "Update 0.4.1 not installed: the download does not match the SHA-256 that GitHub publishes for it, so it was thrown away", OBS still open, installed dll unchanged, zip deleted, no setup.log. Screenshot docs/screenshots/update-83-wrong-digest.png
+
+- [x] G61: The update installs: the dock says OBS will close, update and reopen; OBS closes, the helper waits for obs64.exe to exit, runs Setup silently for the same portable OBS folder, OBS reopens with the same arguments; the new log says loaded version 0.4.1 and the update result; installed DLL is byte for byte the 0.4.1 build; schedule (rundown items) and the destination key (encrypted blob and last 4) are the same as before; the uninstall entry says 0.4.1
+  EVIDENCE: update-e2e 25/25: verified-and-asks (sha256 matches, Setup file version 0.4.1.0, question says OBS will close, the update installs and OBS opens again, schedule, settings and playout keys kept; docs/screenshots/update-84-confirm.png), per-user-target ("OBS folder ...\_test\update obs, per user"), obs-closed-by-plugin (exit code 0 within a second), paths-with-spaces (/OBSDIR and /LOG quoted whole, both folders hold a space), helper-ran-setup ("Setup sha256 checked again", "Setup exit code 0", "reopened OBS"), obs-reopened-on-new-version ("--portable --multi --disable-shutdown-check", loaded version 0.4.1), dock-says-updated ("update result: Updated to 0.4.1", then "up to date (running 0.4.1, latest 0.4.1)"), dock-shows-updated (docs/screenshots/update-85-updated.png), new-dll-installed (installed dll = the 0.4.1 build), uninstall-entry-new-version (DisplayVersion 0.4.1, per user), schedule-and-key-kept (rundown ids and encrypted key identical, "1 with a readable key"), download-cleaned-after-update, key-never-logged, uninstalled-after
+
+- [x] G62: https on the final DLL (owner: every release): the clock check against https://api.evotv.co and the update check against the real https://api.github.com both answer inside the portable OBS
+  CHECK: node tools/check.mjs https
+  EXPECT: OK https
+  EVIDENCE: OK https backend schannel, clock check offset=-1296 ms rtt=1124 ms against https://api.evotv.co; GitHub release feed: up to date (running 0.4.0, latest 0.3.1)
+
+- [x] G63: Every earlier check still passes on the final DLL
+  CHECK: node tools/check.mjs built unit publish sync contract dashes ui-rules
+  EXPECT: OK
+  EVIDENCE: OK no dashes | OK ui rules
+
+- [x] G64: Version 0.4.0 (a new button is a minor release, R89) with CHANGELOG.md, README, Install guide, docs/HANDOVER.md, tasks/work-log.md and tasks/inbox.md row 16 saying what the button does and what is not proven; package Revision 5 built and checked (not released)
+  CHECK: node tools/check.mjs package guide installer
+  EXPECT: OK package
+  EVIDENCE: OK guide standalone 199262 bytes | OK installer: OBS-running refusal, VC++ dry run, install, upgrade, uninstall, schedule kept
+
+- [x] G65: A second reviewer (separate Sonnet agent, owner's standing approval of 7 December 2026) read the diff; every real finding fixed or answered
+  EVIDENCE: Sonnet reviewer (read only) on the full diff: 9 findings, none high. Fixed: stuck Closing state (30 s notice, button closes OBS again, 10.5 min fresh start), Setup re-hashed from disk and by the helper under a write/delete lock right before it runs (--setup-sha256), plain text dialogs, helper waits correctly on access denied and never opens a second OBS, Confirming state (no check or second helper while the question is open), tar 60 s limit, write failures and a 2 MB feed cap, spaces in the e2e paths. Answered: the loopback test feed stays in release builds so the e2e proves the dll that ships. Beyond the review, the e2e found and fixed two real bugs: a relative dll path in portable OBS (wrong target, would have asked for admin) and a deadlock (the helper inherited OBS's handles incl. obs-websocket's socket, OBS could not exit while the helper waited); both have tests (unit + update-helper check + e2e timing)
+
+- [x] G66: Pushed, PR to dev opened; nothing merged or released; the owner is asked before shipping
+  EVIDENCE: commit a832e55 pushed to feature/install-update-button; PR https://github.com/Layott/evotv-obs-playout/pull/9 (feature/install-update-button to dev). Nothing merged, no v0.4.0 tag or release; the owner is asked before shipping
+
+- [ ] G67: A standard install made by Setup with admin rights (ProgramData) updates too: Setup asks Windows for permission (UAC) and the helper waits for it
+  EVIDENCE: pending
+
+ABANDON: G67 the Windows permission prompt (UAC) of an all users install needs a person to press Yes; not driven by a test. The code path is the same Setup with /ALLUSERS (Inno elevates itself, the helper waits for it); owner to confirm on the office PC with the first update after v0.4.0
