@@ -30,12 +30,16 @@ public:
 	// thread is left running plugin code after the DLL is gone. Safe to call twice.
 	void shutdown();
 	const Sync::LibraryIndex &index() const { return m_index; }
+	// The website has this list (and scene names) as they are now, or sending it has failed for good (then waiting
+	// would hold the sync for ever; a scene refusal is named instead).
+	bool acceptedBy(const QString &destId) const;
 	bool ready() const { return m_index.ready; }
 	static constexpr int kEveryMs = 10 * 60 * 1000;
 	static constexpr int kDebounceMs = 4000;
 
 signals:
 	void indexChanged(); // a scan finished (the list may or may not differ)
+	void accepted(const QString &destId); // a destination took the list
 
 private:
 	struct Send {
@@ -65,4 +69,5 @@ private:
 	QHash<QString, Send> m_sends;
 	QJsonObject m_payload; // the payload of the current index (generatedAt updated per send)
 	QString m_fingerprint;
+	bool m_dirty = true; // scenes or folders changed and the payload has not been made again yet
 };

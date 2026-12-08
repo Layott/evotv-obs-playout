@@ -314,8 +314,10 @@ bool obs_module_load(void)
 	g->nowAiring = new NowAiring(&g->settings, g->publishStatus, g->rundown);
 	g->publisher = new Publisher(g->rundown, &g->settings, g->publishStatus);
 	g->library = new LibraryService(&g->settings, g->publishStatus, [] { return liveSceneNames(); }, configPath("library-cache.json"));
-	g->sync = new SyncService(g->rundown, &g->settings, g->publishStatus, g->library, QFileInfo(g->rundownPath).absolutePath());
+	g->sync = new SyncService(g->rundown, &g->settings, g->publishStatus, g->library, QFileInfo(g->rundownPath).absolutePath(),
+				  [] { saveRundown(); });
 	QObject::connect(g->library, &LibraryService::indexChanged, g->sync, [] { g->sync->libraryChanged(); });
+	QObject::connect(g->library, &LibraryService::accepted, g->sync, [](const QString &id) { g->sync->libraryAccepted(id); });
 	g->engine = new PlayoutEngine(g->rundown, &g->settings, g->nowAiring);
 
 	g->saveTimer = new QTimer;

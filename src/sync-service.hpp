@@ -19,12 +19,15 @@ class Rundown;
 class SyncService : public QObject {
 	Q_OBJECT
 public:
+	// flushRundown saves the schedule file now: called before the sync state is saved, so a crash can never leave a
+	// state that says "the website's change is applied" beside a schedule file that does not have it yet.
 	SyncService(Rundown *rd, Settings *settings, PublishStatus *status, LibraryService *library, const QString &stateDir,
-		    QObject *parent = nullptr);
+		    std::function<void()> flushRundown, QObject *parent = nullptr);
 	void start();            // first cycle shortly after OBS finished loading, then every 10 seconds
 	void rundownChanged();   // a local edit: push in 1.5 s unless another edit moves it
 	void settingsChanged();  // destinations changed
 	void libraryChanged();   // a scan finished: resolve website files, push again
+	void libraryAccepted(const QString &destId); // the website took the media list: refused changes get another try
 	void saveAll();          // at exit
 	static constexpr int kEveryMs = 10 * 1000;
 	static constexpr int kDebounceMs = 1500;
@@ -36,11 +39,13 @@ private:
 		bool loaded = false;
 		bool busy = false;
 		bool again = false;
-		bool single = false; // push one change per request (after the website refused a body)
 		quint64 gen = 0;
 		qint64 notBeforeMs = 0;
 		int fails = 0;
 		QString cursorNext; // while paging
+		QSet<QString> seen; // ids in this full pull so far (all pages)
+		bool touched = false; // this cycle changed the schedule here (saved before the state)
+		qint64 from = 0;      // start of the compared window of the last cycle
 		QString lastRefusal; // the website's words for the last change it would not take
 		Sync::MergeStats stats;
 	};
@@ -63,6 +68,7 @@ private:
 	Settings *m_settings;
 	PublishStatus *m_status;
 	LibraryService *m_lib;
+	std::function<void()> m_flush;
 	QString m_dir;
 	QHash<QString, Run> m_runs;
 	QNetworkAccessManager m_net;

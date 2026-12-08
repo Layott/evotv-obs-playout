@@ -251,12 +251,20 @@ What it is (operator words in README "Media list and two-way sync"):
 | Library scan and send | `LibraryService`, `Sync::scanFolders`, `libraryPayload` | own pool, stoppable; `shutdown()` at EXIT and unload; lengths by Media Foundation, cached by path, size, mtime (`library-cache.json`); folder watcher (max 1000 dirs) + every 10 min; sends only when the fingerprint changed |
 | Two-way sync | `SyncService`, `Sync::mergeRemote`, `pendingChanges`, `applyPushReply` | pull every 10 s (full pull every 10 min or when the window moves), merge by latest change, then push in chunks of 500; push 1.5 s after an edit; state per destination in `sync-<id>.json` |
 | What is still to send | `pendingChanges` | derived from the Rundown against the saved state, so it survives restarts and offline spells |
-| Refusals | `SyncService::pushChunk` | a 422 on a chunk sends one change per request for that pass to find the culprit; it is kept in `refused` (named in the dock) until edited; the next pass is chunked again |
+| Refusals | `SyncService::pushChunk`, `Sync::splitChunk` | a 422 on a chunk cuts it in halves until the culprit is alone (about 2 x log2(n) requests); it is kept in `refused` (named in the dock) until edited, or until the website takes a new media list (a scene it did not know yet) |
+| Order | `LibraryService::acceptedBy` | a push waits until the website has the media list with the current scenes ("Waiting for the media list to reach the website"), or sending it failed for good |
+| Moved out of the window | `Sync::reconcileFullPull`, `Rundown::forgetSynced` | after a complete full pull, a programme the website held, unchanged here, not in the pull, was moved away there: forgotten here without a tombstone, back at its new time when the window reaches it |
+| Edits into the past | `pendingChanges` | the past is not offered, except a programme the website holds (an edit that moved it before today is still sent) |
 | Dock | `PlayoutDock` | lines "Two-way sync" and "Media list"; rows "From website" (45 s), "Website file, not found on this PC", "Scene missing" |
 
 Fixed while finishing (8 December 2026): a running scan could outlive the DLL at OBS exit; one-at-a-time mode never
 ended after the first refusal (would meet the website's 60 per minute rate limit); refusals did not say which
-programme; the sync state never forgot programmes (now `pruneState`).
+programme; the sync state never forgot programmes (now `pruneState`). After the independent review (same day): a live
+block pushed before its scene reached the website was refused for good (now the push waits for the media list, and a
+new list clears refusals); a refused chunk of 500 went one request per change (now halved); a failed length
+measurement was cached as 0 for good; a programme the website moved out of the window kept airing at its old time here;
+an edit moving a programme into the past was never sent; the state file could be saved before the schedule it
+describes (the schedule is now saved first when a cycle changed it).
 
 Found in the WEBSITE by the tests here, fixed on backend branch `fix/playout-phase2-followups`:
 1. `readLibrary` read folders, files and scenes on three pool connections: a read during a send listed files under a

@@ -152,6 +152,10 @@ public:
 	// it is never sent straight back. The id lives again if it had a tombstone.
 	void upsertSynced(const Item &item);
 	bool removeSynced(const QString &id, qint64 deletedAtMs);
+	// Two way sync: the website moved this programme out of the compared window, so its new time is not known here.
+	// Gone from the PC WITHOUT a tombstone (a tombstone would be sent as a deletion); it comes back with its new time
+	// when the window reaches it.
+	bool forgetSynced(const QString &id);
 	std::optional<Tombstone> tombstoneOf(const QString &id) const;
 	bool remove(const QString &id);
 	int clearDay(const QDate &day);

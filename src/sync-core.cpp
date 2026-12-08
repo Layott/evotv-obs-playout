@@ -20,6 +20,11 @@ QString folderLabel(const QString &path)
 	QString name = QFileInfo(clean).fileName();
 	if (name.isEmpty() && clean.size() >= 2 && clean[1] == ':')
 		name = QString("Drive ") + clean[0].toUpper(); // a drive root has no name of its own, and "D:" would look like a path
+	// A Windows profile folder (C:/Users/<name>) is named after the person: never send that name.
+	const QString parent = QFileInfo(QFileInfo(clean).absolutePath()).fileName();
+	const QString me = qEnvironmentVariable("USERNAME");
+	if (parent.compare("Users", Qt::CaseInsensitive) == 0 || (!me.isEmpty() && name.compare(me, Qt::CaseInsensitive) == 0))
+		return QString("Shared folder");
 	name.remove('/').remove('\\').remove(QChar(0));
 	name = name.trimmed();
 	return name.isEmpty() ? QString("Shared folder") : name.left(200);
@@ -212,7 +217,8 @@ LibraryIndex scanFolders(const QList<SharedFolder> &folders, ProbeCache &cache, 
 			return LibraryIndex{};
 		if (!cache.lookup(c.abs, c.size, c.mtime, &dur)) {
 			dur = probe ? probe(c.abs) : 0;
-			cache.store(c.abs, c.size, c.mtime, dur);
+			if (dur > 0)
+				cache.store(c.abs, c.size, c.mtime, dur); // a failed measurement (0) is tried again on the next scan
 		}
 		f.durationMs = std::max<qint64>(0, dur);
 		idx.files.append(f);
@@ -501,8 +507,8 @@ Pending pendingChanges(const Rundown &rd, const SyncState &st, const LibraryInde
 {
 	Pending p;
 	for (const Item &it : rd.all()) {
-		if (it.startMs < windowFromMs)
-			continue;
+		if (it.startMs < windowFromMs && !st.known.contains(it.id))
+			continue; // the past is not offered, unless the website holds this programme (it was moved into the past)
 		if (st.known.value(it.id, -1) == it.updatedAtMs)
 			continue;
 		const auto ref = st.refused.constFind(it.id);
@@ -560,6 +566,60 @@ QList<PushChunk> pushChunks(const Pending &p, qint64 generatedAtMs, int chunkSiz
 		out.append(c);
 	}
 	return out;
+}
+
+QList<PushChunk> splitChunk(const PushChunk &chunk)
+{
+	const QJsonObject body = QJsonDocument::fromJson(chunk.body).object();
+	const QJsonArray items = body["items"].toArray(), dels = body["deletions"].toArray();
+	const int n = int(items.size() + dels.size());
+	if (n <= 1)
+		return {chunk};
+	const int half = n / 2;
+	QList<PushChunk> out;
+	for (int part = 0; part < 2; ++part) {
+		const int from = part == 0 ? 0 : half, to = part == 0 ? half : n;
+		PushChunk c;
+		QJsonArray pi, pd;
+		for (int k = from; k < to; ++k) {
+			if (k < items.size()) {
+				pi.append(items[k]);
+				c.itemIds << chunk.itemIds[k];
+				c.itemStamps << chunk.itemStamps[k];
+			} else {
+				const int d = k - int(items.size());
+				pd.append(dels[d]);
+				c.deletionIds << chunk.deletionIds[d];
+				c.deletionStamps << chunk.deletionStamps[d];
+			}
+		}
+		QJsonObject b;
+		b["generatedAt"] = body["generatedAt"];
+		b["items"] = pi;
+		b["deletions"] = pd;
+		c.body = QJsonDocument(b).toJson(QJsonDocument::Compact);
+		out << c;
+	}
+	return out;
+}
+
+QStringList reconcileFullPull(Rundown &rd, SyncState &st, const QSet<QString> &seenIds, qint64 fromMs, qint64 toMs)
+{
+	QStringList gone;
+	for (const Item &it : rd.all()) {
+		if (it.startMs < fromMs || it.startMs >= toMs || seenIds.contains(it.id))
+			continue;
+		const auto k = st.known.constFind(it.id);
+		if (k == st.known.constEnd() || k.value() != it.updatedAtMs)
+			continue; // the website never held it, or it changed here since: it is sent, not forgotten
+		gone << it.id;
+	}
+	for (const QString &id : gone) {
+		rd.forgetSynced(id);
+		st.known.remove(id);
+		st.refused.remove(id);
+	}
+	return gone;
 }
 
 PushOutcome applyPushReply(Rundown &rd, SyncState &st, const LibraryIndex &lib, const PushChunk &chunk, const QJsonObject &data, qint64 nowMs)

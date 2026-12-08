@@ -18,8 +18,9 @@ enum FailKind { FailNone = 0, FailTransient = 1, FailRefused = 2 };
 const char *kPath = "/api/playout/v1/schedule/changes";
 } // namespace
 
-SyncService::SyncService(Rundown *rd, Settings *settings, PublishStatus *status, LibraryService *library, const QString &stateDir, QObject *parent)
-	: QObject(parent), m_rd(rd), m_settings(settings), m_status(status), m_lib(library), m_dir(stateDir)
+SyncService::SyncService(Rundown *rd, Settings *settings, PublishStatus *status, LibraryService *library, const QString &stateDir,
+			 std::function<void()> flushRundown, QObject *parent)
+	: QObject(parent), m_rd(rd), m_settings(settings), m_status(status), m_lib(library), m_flush(std::move(flushRundown)), m_dir(stateDir)
 {
 	m_every.setInterval(kEveryMs);
 	connect(&m_every, &QTimer::timeout, this, &SyncService::tick);
@@ -67,6 +68,19 @@ void SyncService::libraryChanged()
 {
 	if (resolveFiles(*m_rd, m_lib->index()) > 0)
 		blog(LOG_INFO, "[evotv-playout] sync: website files found on this PC");
+	m_debounce.start();
+}
+
+void SyncService::libraryAccepted(const QString &destId)
+{
+	// A change refused because the website did not know a scene yet (it arrives with the media list) is tried again.
+	// One that is wrong for another reason is refused again and named, at the cost of a few requests per list change.
+	Run &r = run(destId);
+	if (!r.st.refused.isEmpty()) {
+		r.st.refused.clear();
+		r.lastRefusal.clear();
+		save(destId);
+	}
 	m_debounce.start();
 }
 
@@ -163,9 +177,13 @@ void SyncService::cycle(const QString &destId)
 	r.busy = true;
 	r.again = false;
 	r.stats = MergeStats();
+	r.seen.clear();
+	r.cursorNext.clear();
+	r.touched = false;
 	const quint64 gen = ++r.gen;
 	qint64 from, to;
 	Publish::windowFor(m_rd->zone(), now, d.daysAhead, &from, &to);
+	r.from = from;
 	const bool full = r.st.cursor.isEmpty() || r.st.fullPullToMs != to || now - r.st.fullPullAtMs > kFullPullEveryMs;
 	pullPage(destId, gen, full ? QString() : r.st.cursor, full, from, to);
 }
@@ -210,6 +228,10 @@ void SyncService::pullPage(const QString &destId, quint64 gen, const QString &cu
 				  for (const Remote &rem : page.items) {
 					  const MergeResult mr = mergeRemote(*m_rd, it->st, m_lib->index(), rem, now);
 					  it->stats.add(mr, rem.id);
+					  if (full)
+						  it->seen.insert(rem.id);
+					  if (mr == MergeResult::Applied || mr == MergeResult::Deleted)
+						  it->touched = true;
 				  }
 				  m_applying = false;
 				  if (!page.cursor.isEmpty())
@@ -223,6 +245,15 @@ void SyncService::pullPage(const QString &destId, quint64 gen, const QString &cu
 				  if (full) {
 					  it->st.fullPullToMs = to;
 					  it->st.fullPullAtMs = now;
+					  // Complete (every page read): a programme the website held that is no longer in its window was
+					  // moved out of it there (such a move is not reported); forget it here until the window reaches it.
+					  m_applying = true;
+					  const QStringList gone = reconcileFullPull(*m_rd, it->st, it->seen, from, to);
+					  m_applying = false;
+					  if (!gone.isEmpty())
+						  it->touched = true;
+					  if (!gone.isEmpty())
+						  blog(LOG_INFO, "[evotv-playout] sync full pull: %d programme(s) moved out of the window by the website", int(gone.size()));
 				  }
 				  m_status->markFromWebsite(it->stats.changedIds, now);
 				  if (it->stats.applied || it->stats.deleted)
@@ -241,7 +272,17 @@ void SyncService::push(const QString &destId, quint64 gen, qint64 from)
 		finishOk(destId);
 		return;
 	}
-	const QList<PushChunk> chunks = pushChunks(p, QDateTime::currentMSecsSinceEpoch(), r.single ? 1 : kPushChunk);
+	if (!m_lib->acceptedBy(destId)) {
+		// The website checks a live block's scene against the list it was sent with the media list: pushing before that
+		// list is there would get a scene refused. Wait for it (libraryAccepted starts the next cycle).
+		r.busy = false;
+		m_status->setSync(destId, waitingText(destId, from, "Waiting for the media list to reach the website"), true);
+		save(destId);
+		if (r.again)
+			QTimer::singleShot(200, this, [this, destId]() { cycle(destId); });
+		return;
+	}
+	const QList<PushChunk> chunks = pushChunks(p, QDateTime::currentMSecsSinceEpoch(), kPushChunk);
 	pushChunk(destId, gen, chunks, 0, from);
 }
 
@@ -270,6 +311,8 @@ void SyncService::pushChunk(const QString &destId, quint64 gen, QList<PushChunk>
 				const PushOutcome out = applyPushReply(*m_rd, it->st, m_lib->index(), chunk, env.data, now);
 				m_applying = false;
 				m_status->markFromWebsite(out.adoptedIds, now);
+				if (!out.adoptedIds.isEmpty())
+					it->touched = true;
 				blog(LOG_INFO, "[evotv-playout] sync push items=%d deletions=%d applied=%d rejected=%d", int(chunk.itemIds.size()),
 				     int(chunk.deletionIds.size()), out.applied, out.rejected);
 				pushChunk(destId, gen, chunks, index + 1, from);
@@ -284,11 +327,14 @@ void SyncService::pushChunk(const QString &destId, quint64 gen, QList<PushChunk>
 			}
 			const QString msg = env.parsed && !env.message.isEmpty() ? env.message : plain;
 			if (r.status == 422 && chunk.itemIds.size() + chunk.deletionIds.size() > 1) {
-				// One bad change must not hold back the rest: send them one by one, the website names the culprit.
-				it->single = true;
-				finish(destId, gen, "Sending changes one at a time", false, FailTransient);
-				it->notBeforeMs = 0;
-				m_debounce.start();
+				// One bad change must not hold back the rest: cut the refused chunk in two and send each half, until the
+				// culprit is alone (about 2 x log2(n) requests, well inside the website's rate limit).
+				QList<PushChunk> next = chunks;
+				const QList<PushChunk> halves = splitChunk(chunk);
+				next.removeAt(index);
+				for (int h = int(halves.size()) - 1; h >= 0; --h)
+					next.insert(index, halves[h]);
+				pushChunk(destId, gen, next, index, from);
 				return;
 			}
 			if (r.status == 422) {
@@ -321,15 +367,22 @@ void SyncService::finishOk(const QString &destId)
 	r.busy = false;
 	r.fails = 0;
 	r.notBeforeMs = 0;
-	// The pass is over: a change the website would not take is now in `refused` and left out of the next push, so the
-	// next push goes in chunks again (one request per change would soon meet the website's rate limit).
-	r.single = false;
 	pruneState(r.st, *m_rd);
+	if (r.touched && m_flush)
+		m_flush(); // the schedule file first, then the state that describes it
+	r.touched = false;
 	QString text = "Synced " + clock(now);
+	// Programmes that cannot be sent at all (no length yet, or longer than 72 hours) are said, never skipped in silence.
+	const int skipped = pendingChanges(*m_rd, r.st, m_lib->index(), r.from).skipped;
+	const QString cannot = skipped > 0 ? QString(", %1 programme%2 not sent (no length yet, or longer than 72 hours)").arg(skipped).arg(skipped == 1 ? "" : "s")
+					   : QString();
 	if (!r.st.refused.isEmpty()) {
 		const QString why = !r.lastRefusal.isEmpty() ? r.lastRefusal : r.st.refused.constBegin()->reason;
-		text += QString(", %1 change%2 refused: %3").arg(r.st.refused.size()).arg(r.st.refused.size() == 1 ? "" : "s").arg(why);
+		text += cannot + QString(", %1 change%2 refused: %3").arg(r.st.refused.size()).arg(r.st.refused.size() == 1 ? "" : "s").arg(why);
 		m_status->setSync(destId, text, false);
+	} else if (skipped > 0) {
+		r.lastRefusal.clear();
+		m_status->setSync(destId, text + cannot, false);
 	} else {
 		r.lastRefusal.clear();
 		m_status->setSync(destId, text, true);
@@ -356,5 +409,8 @@ void SyncService::finish(const QString &destId, quint64 gen, const QString &text
 		wait = std::max<qint64>(wait, qint64(std::min(retryAfterSec, 300)) * 1000);
 	it->notBeforeMs = now + wait;
 	m_status->setSync(destId, text, ok);
+	if (it->touched && m_flush)
+		m_flush();
+	it->touched = false;
 	save(destId);
 }

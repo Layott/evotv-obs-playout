@@ -245,6 +245,12 @@ static void testPaths()
 	CHECK(folderLabel("D:/Anime/One Piece") == "One Piece");
 	CHECK(folderLabel("D:/Anime/One Piece/") == "One Piece");
 	CHECK(folderLabel("D:/") == "Drive D");
+	// a profile folder is named after the person: its name is never sent (review finding, 8 December 2026)
+	CHECK(folderLabel("C:/Users/Ada Lovelace") == "Shared folder");
+	CHECK(folderLabel("C:/users/someone/") == "Shared folder");
+	CHECK(folderLabel("C:/Users/Ada Lovelace/Videos") == "Videos");
+	if (!qEnvironmentVariable("USERNAME").isEmpty())
+		CHECK(folderLabel("E:/Backup/" + qEnvironmentVariable("USERNAME")) == "Shared folder");
 	CHECK(!folderLabel("D:/Anime/One Piece").contains('/') && !folderLabel("D:/").contains(':'));
 	CHECK(isVideoFile("a.MP4") && isVideoFile("b.mkv") && isVideoFile("c.ts") && isVideoFile("d.m4v") && isVideoFile("e.webm") && isVideoFile("f.flv") &&
 	      isVideoFile("g.avi") && isVideoFile("h.mov"));
@@ -886,6 +892,113 @@ static void testStopAndPrune()
 	CHECK(pruneState(st, rd) == 0);
 }
 
+// Review fixes of 8 December 2026: a refused chunk is cut in halves (not one request per change); a programme the
+// website moved out of the window is forgotten here without a tombstone and comes back at its new time; an edit that
+// moves a programme the website holds into the past is still sent; a failed measurement is not cached.
+static void testReviewFixes()
+{
+	// splitChunk: 5 items and 2 deletions in, two halves out, every id once, order and generatedAt kept
+	Pending p;
+	for (int i = 0; i < 5; ++i) {
+		p.items << QJsonObject{{"id", QString("i%1").arg(i)}, {"start", Publish::isoUtc(T0 + i * H)}};
+		p.itemStamps << T0 + i;
+	}
+	p.deletions << QJsonObject{{"id", "d0"}, {"deletedAt", Publish::isoUtc(T0)}} << QJsonObject{{"id", "d1"}, {"deletedAt", Publish::isoUtc(T0 + SEC)}};
+	const QList<PushChunk> one = pushChunks(p, T0 + MIN);
+	CHECK(one.size() == 1);
+	const QList<PushChunk> halves = splitChunk(one[0]);
+	CHECK(halves.size() == 2);
+	CHECK(halves[0].itemIds == QStringList({"i0", "i1", "i2"}) && halves[0].deletionIds.isEmpty());
+	CHECK(halves[1].itemIds == QStringList({"i3", "i4"}) && halves[1].deletionIds == QStringList({"d0", "d1"}));
+	CHECK(halves[1].itemStamps == QList<qint64>({T0 + 3, T0 + 4}) && halves[1].deletionStamps == QList<qint64>({T0, T0 + SEC}));
+	const QJsonObject b1 = QJsonDocument::fromJson(halves[1].body).object();
+	CHECK(b1["generatedAt"].toString() == Publish::isoUtc(T0 + MIN) && b1["items"].toArray().size() == 2 && b1["deletions"].toArray().size() == 2);
+	// halving until the culprit is alone: 7 changes need at most 2 x 3 requests, never 7 single ones
+	int requests = 0;
+	QList<PushChunk> queue = one;
+	while (!queue.isEmpty()) {
+		const PushChunk c = queue.takeFirst();
+		++requests;
+		const bool bad = c.itemIds.contains("i3"); // the website refuses any body holding i3
+		if (bad && c.itemIds.size() + c.deletionIds.size() > 1) {
+			const QList<PushChunk> h = splitChunk(c);
+			queue = h + queue;
+		}
+	}
+	CHECK(requests <= 7);
+	CHECK(splitChunk(halves[0]).size() == 2 && splitChunk(splitChunk(splitChunk(halves[0])[0])[0]).size() == 1);
+
+	// moved out of the window on the website: not in the full pull, forgotten here, no deletion sent, back later
+	FakeSite site;
+	site.create("w1", T0 + 2 * H, T0 + 3 * H, "Web one", "", T0 - H);
+	site.create("w2", T0 + 4 * H, T0 + 5 * H, "Web two", "", T0 - H);
+	Plugin q;
+	q.pull(site, true, FROM, TO);
+	CHECK(q.rd.find("w1") && q.rd.find("w2"));
+	site.rows.at("w1").r.startMs = TO + 3 * 24 * H; // a month away, outside the 14 day window
+	site.rows.at("w1").r.endMs = TO + 3 * 24 * H + H;
+	site.rows.at("w1").r.updatedAtMs = T0 + MIN;
+	site.rows.at("w1").seq = ++site.seq;
+	// a programme the website held, edited here since (newer): it is sent, not forgotten
+	Item mine = *q.rd.find("w2");
+	q.rd.setNowForTests(T0 + 2 * MIN);
+	mine.title = "Edited here";
+	q.rd.update(mine);
+	QSet<QString> seen;
+	for (const Remote &r : parsePull(site.get(QString(), FROM, TO)).items)
+		seen.insert(r.id);
+	CHECK(!seen.contains("w1") && seen.contains("w2"));
+	q.st.known["w2"] = site.rows.at("w2").r.updatedAtMs; // what a full pull records for w2 (kept local, ours is newer)
+	const QStringList gone = reconcileFullPull(q.rd, q.st, seen, FROM, TO);
+	CHECK(gone == QStringList({"w1"}));
+	CHECK(!q.rd.find("w1") && !q.rd.tombstoneOf("w1") && !q.st.known.contains("w1"));
+	CHECK(q.rd.find("w2") && q.rd.find("w2")->title == "Edited here"); // changed here: kept and pending
+	const Pending after = pendingChanges(q.rd, q.st, q.lib, FROM);
+	CHECK(after.deletions.isEmpty() && after.items.size() == 1 && after.items[0]["id"].toString() == "w2");
+	// the window reaches the new time: it comes back as the website has it
+	q.pull(site, true, FROM, TO + 30 * 24 * H);
+	CHECK(q.rd.find("w1") && q.rd.find("w1")->startMs == TO + 3 * 24 * H);
+	// a pull that is not complete must not be reconciled against: nothing forgotten when everything was seen
+	CHECK(reconcileFullPull(q.rd, q.st, {"w1", "w2"}, FROM, TO + 30 * 24 * H).isEmpty());
+
+	// an edit moving a programme the website holds into the past is still sent; the plain past is not offered
+	Plugin r;
+	r.rd.setNowForTests(T0);
+	r.rd.add(fileItem("old", FROM - 5 * H, H, "Old, never synced"));
+	r.rd.add(fileItem("held", T0 + H, H, "Held by the website"));
+	r.st.known["held"] = r.rd.find("held")->updatedAtMs;
+	CHECK(r.pending(FROM) == 0); // "old" is before the window and the website never held it; "held" is unchanged
+	Item moved = *r.rd.find("held");
+	r.rd.setNowForTests(T0 + MIN);
+	moved.startMs = FROM - 2 * H; // moved into the past
+	r.rd.update(moved);
+	const Pending pp = pendingChanges(r.rd, r.st, r.lib, FROM);
+	QStringList ids;
+	for (const QJsonObject &o : pp.items)
+		ids << o["id"].toString();
+	CHECK(ids.contains("held") && !ids.contains("old"));
+
+	// a failed measurement (0) is not cached: the next scan measures the file again
+	QTemporaryDir tmp;
+	const QString root = QDir::cleanPath(tmp.path()) + "/Probe";
+	touch(root + "/a.mp4");
+	SharedFolder sf{"fp", root, "Probe"};
+	ProbeCache cache;
+	int probes = 0;
+	qint64 answer = 0;
+	const auto probe = [&](const QString &) {
+		++probes;
+		return answer;
+	};
+	scanFolders({sf}, cache, probe);
+	CHECK(probes == 1 && cache.size() == 0);
+	answer = 90 * SEC;
+	const LibraryIndex idx = scanFolders({sf}, cache, probe);
+	CHECK(probes == 2 && cache.size() == 1 && idx.files[0].durationMs == 90 * SEC);
+	scanFolders({sf}, cache, probe);
+	CHECK(probes == 2); // a good measurement is cached
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -900,6 +1013,7 @@ int main(int argc, char **argv)
 	testResolve();
 	testSettings();
 	testStopAndPrune();
+	testReviewFixes();
 	std::printf("OK sync %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

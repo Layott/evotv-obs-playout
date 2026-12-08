@@ -71,14 +71,28 @@ void LibraryService::start()
 	QTimer::singleShot(1500, this, &LibraryService::scan);
 }
 
+bool LibraryService::acceptedBy(const QString &destId) const
+{
+	if (!m_index.ready)
+		return false;
+	const auto it = m_sends.constFind(destId);
+	if (it == m_sends.constEnd())
+		return false;
+	if (!m_dirty && !m_fingerprint.isEmpty() && it->okFingerprint == m_fingerprint)
+		return true;
+	return it->attempt > 0 && !(it->retry && it->retry->isActive()); // failed and not trying again
+}
+
 void LibraryService::settingsChanged()
 {
+	m_dirty = true;
 	m_debounce.stop();
 	scan();
 }
 
 void LibraryService::scenesChanged()
 {
+	m_dirty = true; // until the new scene list is made and sent, a push could name a scene the website does not know
 	m_scenesDebounce.start();
 }
 
@@ -166,6 +180,7 @@ void LibraryService::sendAll(bool force)
 	}
 	m_payload = Sync::libraryPayload(m_index, m_scenes ? m_scenes() : QStringList(), QDateTime::currentMSecsSinceEpoch());
 	m_fingerprint = Sync::libraryFingerprint(m_payload);
+	m_dirty = false;
 	for (const Destination &d : m_settings->destinations)
 		if (d.enabled && !d.legacy && (d.shareLibrary || d.twoWaySync))
 			sendTo(d.id, force);
@@ -212,6 +227,7 @@ void LibraryService::sendTo(const QString &destId, bool force)
 			if (ok) {
 				it->okFingerprint = fingerprint;
 				it->attempt = 0;
+				emit accepted(destId);
 				blog(LOG_INFO, "[evotv-playout] library sent destination=\"%s\" files=%d status=%d", name.toUtf8().constData(), files, r.status);
 				m_status->setLibrary(destId, QString("%1 file(s) shared, sent %2").arg(files).arg(QDateTime::fromMSecsSinceEpoch(at, zone).toString("HH:mm")), true);
 				return;

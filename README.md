@@ -169,13 +169,18 @@ Adding the same folder back later gives its files the same ids, so the website's
 
 **Who wins.** Each programme is compared on its own, by the time of its last change: the later one is kept on both
 sides, whether it is an edit or a deletion. On an exact tie the website's copy stays. A PC whose clock runs ahead
-cannot win by it: a time in the future counts as now. Rows changed by the website show **From website** in the dock
+cannot win by it: a time in the future counts as now. A clock that is off still changes which of two edits made close
+together counts as later, so keep **Set time automatically** on in Windows; the dock warns when the PC clock is more than
+2 seconds off from the website. Rows changed by the website show **From website** in the dock
 for a short while.
 
 **Offline.** Edits made while the website cannot be reached (or OBS is closed) are kept and sent when it can be:
 what is still to send is worked out from the schedule itself, so it survives a restart. The dock then says, for
-example, `Two-way sync: Offline, 3 changes waiting`. A change the website refuses (for example a programme longer
-than 72 hours) is named in the dock, left out, and sent again only after it is edited.
+example, `Two-way sync: Offline, 3 changes waiting`. A change the website refuses is named in the dock, left out, and
+sent again after it is edited (or after the website gets a new media list, in case it only lacked a scene). A
+programme that cannot be sent at all (a file whose length is not known yet, or longer than 72 hours) is counted in the
+same line. A live block is sent only once the website has the media list with its scene. When the website moves a
+programme further ahead than **Days ahead**, it leaves this schedule until the compared days reach its new date.
 
 **What you see.** One line per destination, for example
 `EVO TV: Two-way sync: Synced 10:42   Media list: 120 file(s) shared, sent 10:40   Now airing: Last sent 10:42, OK`.

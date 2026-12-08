@@ -270,6 +270,17 @@ bool Rundown::removeSynced(const QString &id, qint64 deletedAtMs)
 	return true;
 }
 
+bool Rundown::forgetSynced(const QString &id)
+{
+	const int i = indexOf(id);
+	if (i < 0)
+		return false;
+	const QDate d = dayOf(m_items[i].startMs);
+	m_items.removeAt(i);
+	emitDays({d});
+	return true;
+}
+
 std::optional<Tombstone> Rundown::tombstoneOf(const QString &id) const
 {
 	for (const Tombstone &t : m_tombstones)

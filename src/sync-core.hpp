@@ -156,8 +156,9 @@ struct Pending {
 	int skipped = 0;           // items that cannot be sent (no length, too long)
 	int count() const { return int(items.size() + deletions.size()); }
 };
-// Local changes the website has not got: items starting at or after windowFromMs whose updatedAt is not the one the
-// website holds, and deletions whose time is not the one it holds. Refused edits are left out until they change.
+// Local changes the website has not got: items starting at or after windowFromMs (or earlier, when the website holds
+// the programme: an edit that moved it into the past must still reach it) whose updatedAt is not the one the website
+// holds, and deletions whose time is not the one it holds. Refused edits are left out until they change.
 Pending pendingChanges(const Rundown &rd, const SyncState &st, const LibraryIndex &lib, qint64 windowFromMs);
 
 struct PushChunk {
@@ -168,6 +169,16 @@ struct PushChunk {
 	QList<qint64> deletionStamps;
 };
 QList<PushChunk> pushChunks(const Pending &p, qint64 generatedAtMs, int chunkSize = kPushChunk);
+// A chunk the website refused as a whole, cut in two (items and deletions keep their order, generatedAt is kept), so a
+// single bad change is found in about 2 x log2(n) requests instead of one request per change. A chunk of one comes
+// back unchanged.
+QList<PushChunk> splitChunk(const PushChunk &chunk);
+
+// After a COMPLETE full pull of [fromMs, toMs): a programme the website held (st.known) that starts in the window here,
+// is unchanged here since, and was not in the pull, was moved out of the window by the website (a move out of the
+// window is not reported for it). It is forgotten here without a tombstone and comes back with its new time when the
+// window reaches it. Returns the ids forgotten.
+QStringList reconcileFullPull(Rundown &rd, SyncState &st, const QSet<QString> &seenIds, qint64 fromMs, qint64 toMs);
 
 // Reads a POST reply (data of the envelope): ids the website applied are recorded as known, a rejected item adopts the
 // website's copy. Returns how many were applied and how many rejected. The cursor in the reply is NOT used.
