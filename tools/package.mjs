@@ -169,7 +169,7 @@ writeFileSync(
 
 // 6. Prove the zip: list it and name what is in it.
 const list = run(TAR, ["-tf", ZIP]).stdout.split(/\r?\n/).filter(Boolean);
-const need = [SETUP_NAME, "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1", "Manual install/data/locale/en-US.ini", "Manual install/Prerequisites/vc_redist.x64.exe"];
+const need = [SETUP_NAME, "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1", "Manual install/data/locale/en-US.ini", "Manual install/data/qt-plugins/tls/qschannelbackend.dll", "Manual install/Prerequisites/vc_redist.x64.exe"];
 for (const n of need) if (!list.includes("EVO TV Playout/" + n)) fail("zip lacks " + n);
 console.log(list.map((l) => "  " + l).join("\n"));
 console.log(`ZIP ${ZIP}\n  ${statSync(ZIP).size} bytes\n  sha256 ${sha256(ZIP)}`);

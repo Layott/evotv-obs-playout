@@ -161,7 +161,7 @@ const checks = {
 		const tar = join(process.env.SystemRoot || "C:/Windows", "System32", "tar.exe");
 		const list = execFileSync(tar, ["-tf", zip], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
 		const need = ["EVO TV Playout Setup " + ver + ".exe", "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1",
-			"Manual install/Install manually.cmd", "Manual install/data/locale/en-US.ini", "Manual install/Prerequisites/vc_redist.x64.exe", "Manual install/LICENSE.txt"];
+			"Manual install/Install manually.cmd", "Manual install/data/locale/en-US.ini", "Manual install/data/qt-plugins/tls/qschannelbackend.dll", "Manual install/Prerequisites/vc_redist.x64.exe", "Manual install/LICENSE.txt"];
 		const missing = need.filter((n) => !list.includes("EVO TV Playout/" + n));
 		if (missing.length) return fail("zip lacks: " + missing.join(", "));
 		const size = statSync(zip).size;
@@ -673,6 +673,16 @@ const checks = {
 		if (/MUTATION/.test(text)) return fail("the log is from a mutated build");
 		if (r.exitCode !== 0 || r.exitMs > 5000 || r.scanStuck || !r.unloaded || r.crashReports !== 0) return fail("exit was not clean: " + JSON.stringify(r));
 		console.log(`OK exit-scan OBS closed in the middle of a scan of ${r.files} files, exit 0 in ${r.exitMs} ms, scan stopped, plugin unloaded, no crash report`);
+	},
+	// https inside OBS (tools/https-test.mjs): the plugin found a TLS backend and a real https request to api.evotv.co came
+	// back (the clock check read its Date header). Before 8 December 2026 OBS had no Qt TLS backend at all.
+	https() {
+		const f = join(TEST, "https-test.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/https-test.mjs)");
+		const r = JSON.parse(readFileSync(f, "utf8"));
+		if (!r.tls || !r.tls.supports || !/schannel/i.test(r.tls.active)) return fail("no working TLS backend: " + JSON.stringify(r.tls));
+		if (!r.clock || !/clock check offset=-?\d+ ms rtt=\d+ ms/.test(r.clock)) return fail("the https request did not come back: " + r.clock);
+		console.log(`OK https backend ${r.tls.active}, ${r.clock.replace(/^.*clock check /, "clock check ")} against https://api.evotv.co`);
 	},
 	"sync-ui"() {
 		const rows = syncRows("ui");

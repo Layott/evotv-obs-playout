@@ -292,3 +292,21 @@ Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO
 SHA-256 5A48DD12788BF360C8E09144987DB0AAFC244CA13630A36A1F9FEDC0B3BD3E17 (v0.3.0, after the review fixes and the Settings dialog fix).
 SHIPPED 8 December 2026 (owner: "Ship"): website first (evo-tv #305, #306, #307, deployed 4f81d2d), then plugin #4 to dev,
 #5 to main (7530823) and release v0.3.0 with this zip. Next: install on the office PC with the Setup in the zip.
+
+## v0.3.1 and the public repo (8 December 2026, evening)
+
+- **https never worked inside OBS before v0.3.1.** OBS ships Qt without its `tls` plugins, so Qt networking had no TLS
+  backend: "TLS initialization failed" on Test connection (owner's first real setup, https://api.evotv.co). Every
+  earlier test used plain http to a local server. Fixed: `data/qt-plugins/tls/qschannelbackend.dll` (from
+  `.deps/obs-deps-qt6-2025-07-11-x64/plugins/tls`) plus `QCoreApplication::addLibraryPath` in `obs_module_load`
+  (`addTlsBackend`, logs `tls backends=... active=schannel supports=1`). Proof: `tools/https-test.mjs` then
+  `check.mjs https` (HEAD to https://api.evotv.co, no key, nothing written); proven both ways (without the folder the
+  owner's exact error). Lesson: always run one https test against the real host.
+- Version 0.3.1, package Revision 4: 39,531,822 bytes, SHA-256 2DA98E340A4A014BE54164029CD8B7E140D3838DC9E8BBC3334A947B660F0F85.
+  PR #7 (fix/https-tls-backend to dev) OPEN. Merging was refused by the permission check without the owner's explicit
+  word. To ship: merge #7, PR dev to main "Release v0.3.1", merge, `gh release create v0.3.1 "<Revision 4 zip>" --target main`.
+  Then the always-current link is https://github.com/Layott/evotv-obs-playout/releases/latest/download/EVO.TV.Playout.zip
+- **Repo made public** on the owner's word ("MAKE IT PUBLIC"), after a scan of the full history: no keys, tokens or
+  passwords; the commit email and Windows user name in it were already public in the website repo.
+- **Next build: the Install update button** (owner: "ADD THE INSTALL UPDATE BUTTON", not automatic). Spec in
+  `tasks/inbox.md` row 16.
