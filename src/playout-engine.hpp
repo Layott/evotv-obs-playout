@@ -28,6 +28,10 @@ public:
 	void onStreamingStarted();
 	void restart(); // scene collection changed: build the scene again
 	void shutdown(); // module unload: stop timers, leave OBS clean
+	void suspend();  // scene collection is changing: stop touching OBS sources
+	void quiesce();  // automation off: make sure our players are hidden and stopped
+	// Studio Mode: while automation is on, the playout scene is never left selected in the preview.
+	void keepPreviewOffPlayout();
 
 	static const char *sceneName();
 
@@ -47,16 +51,24 @@ private:
 	void takeFiller(qint64 now, const QString &reason);
 	void takeLive(const Item &item, qint64 now, const QString &reason);
 	bool bringOnAir(Layer in, int handoverMs);
-	void hideLayer(Layer l);
+	bool hideLayer(Layer l);
 	void preload(qint64 now);
 	void armTimer(qint64 now);
 	void returnToPlayoutScene();
+	void refreshProgramCopy();
 	void switchProgramScene(const QString &name);
 	void reportFiller(qint64 now);
 	bool ensureScene();
 	QString playerPath(Layer l);
 	void setPlayerFile(Layer l, const QString &path);
 	void checkSeek(qint64 now);
+	void ensurePlaying(qint64 now);
+	void checkFileLength(qint64 now);
+	void prerollTick(qint64 now);
+	void cancelPreroll();
+	bool takePreroll(Layer in); // true when `in` was pre-rolled and is now released for air
+	void prerollPoll();
+	void seekTo(const QString &id, Layer layer, int attempt, qint64 leadMs);
 
 	Rundown *m_rd;
 	Settings *m_settings;
@@ -67,6 +79,12 @@ private:
 
 	bool m_on = false;
 	bool m_startup = false;
+	bool m_suspended = false;
+	bool m_down = false;
+	bool m_hadScene = false;
+	int m_kicks = 0;
+	qint64 m_lastKick = 0;
+	QString m_repSig; // title|subtitle|length last reported for the item on air
 	Mode m_mode = Mode::Off;
 	QString m_key;      // what is on air now (id|start|source) or "gap"
 	QString m_itemId;
@@ -75,6 +93,23 @@ private:
 	qint64 m_takeAt = 0;
 	bool m_programIsElsewhere = false; // a live scene is on program
 	int m_gen[3] = {0, 0, 0};
+
+	// Coming back from a live scene, the next player is started a moment early (muted, paused on
+	// its first frame, active) so the cut back has a picture on the very first frame.
+	struct Preroll {
+		Layer layer = LayerNone;
+		bool paused = false;
+		int phase = 0;     // 0 waiting for the first frame, 1 moving to the in point
+		qint64 inMs = 0;   // in point to hold at (0 = the start of the file)
+		qint64 t0 = 0;
+		qint64 lastSeek = 0;
+		bool missed = false;
+	} m_preroll;
+	bool m_lenChecked = false;     // the file on air was measured once against the length stored in the rundown
+	int m_epoch = 0;               // bumped when the scene collection is swapped or automation stops: old timers must not touch OBS
+	bool m_tookPreroll = false;    // the layer just taken was already held at its in point
+	bool m_prerollMissed = false;
+	QTimer m_prerollTimer;
 
 	// A file that must be moved to the right point once it is playing.
 	struct Seek {

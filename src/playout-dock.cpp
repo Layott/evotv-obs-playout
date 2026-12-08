@@ -1,4 +1,6 @@
 #include "playout-dock.hpp"
+#include "calendar-view.hpp"
+#include "clock-check.hpp"
 #include "dialogs.hpp"
 #include "media-probe.hpp"
 #include "playout-engine.hpp"
@@ -15,6 +17,8 @@
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <obs-module.h>
 
@@ -43,7 +47,7 @@ void DropTable::dropEvent(QDropEvent *e)
 {
 	QStringList files;
 	for (const QUrl &u : e->mimeData()->urls())
-		if (u.isLocalFile())
+		if (u.isLocalFile() && QFileInfo(u.toLocalFile()).isFile())
 			files << u.toLocalFile();
 	if (!files.isEmpty()) {
 		e->acceptProposedAction();
@@ -53,8 +57,8 @@ void DropTable::dropEvent(QDropEvent *e)
 
 // -------------------------------------------------------------------------------------- PlayoutDock
 
-PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, QWidget *parent)
-	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine)
+PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, QWidget *parent)
+	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock)
 {
 	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
@@ -75,6 +79,27 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	strip->addWidget(m_auto);
 	lay->addLayout(strip);
 
+	// PC clock warning (only shown when the PC is more than 2 s off internet time)
+	m_clockWarn = new QLabel;
+	m_clockWarn->setWordWrap(true);
+	{
+		QPalette pal = m_clockWarn->palette();
+		pal.setColor(QPalette::WindowText, QColor(230, 140, 40));
+		m_clockWarn->setPalette(pal);
+		QFont wf = m_clockWarn->font();
+		wf.setBold(true);
+		m_clockWarn->setFont(wf);
+	}
+	m_clockWarn->hide();
+	lay->addWidget(m_clockWarn);
+
+	// Tabs: the day list, the week and the month
+	m_tabs = new QTabWidget;
+	m_tabs->setDocumentMode(true);
+	auto *dayPage = new QWidget;
+	auto *dlay = new QVBoxLayout(dayPage);
+	dlay->setContentsMargins(0, 4, 0, 0);
+
 	// Day bar
 	auto *dayBar = new QHBoxLayout;
 	auto *prev = new QPushButton("Previous day");
@@ -87,9 +112,9 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	dayBar->addWidget(m_dateEdit, 1);
 	dayBar->addWidget(next);
 	dayBar->addWidget(today);
-	lay->addLayout(dayBar);
+	dlay->addLayout(dayBar);
 	m_zone = new QLabel("Times in " + m_rd->zone().displayName(QDateTime::currentDateTime(), QTimeZone::LongName));
-	lay->addWidget(m_zone);
+	dlay->addWidget(m_zone);
 
 	// Table
 	m_table = new DropTable(0, ColCount);
@@ -110,9 +135,15 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	m_table->setAcceptDrops(true);
 	m_table->viewport()->setAcceptDrops(true);
 	m_table->setDragDropMode(QAbstractItemView::DropOnly);
-	lay->addWidget(m_table, 1);
+	dlay->addWidget(m_table, 1);
 	m_hint = new QLabel("Drag video files from Explorer onto the table to add them.");
-	lay->addWidget(m_hint);
+	dlay->addWidget(m_hint);
+	m_week = new CalendarView(m_rd, m_settings, CalendarGrid::Mode::Week);
+	m_month = new CalendarView(m_rd, m_settings, CalendarGrid::Mode::Month);
+	m_tabs->addTab(dayPage, "Day list");
+	m_tabs->addTab(m_week, "Week");
+	m_tabs->addTab(m_month, "Month");
+	lay->addWidget(m_tabs, 1);
 
 	// Actions
 	auto *grid = new QGridLayout;
@@ -123,7 +154,8 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	const Btn btns[] = {{"Add files", &PlayoutDock::addFilesDialog}, {"Add live block", &PlayoutDock::addLive},
 			    {"Edit", &PlayoutDock::editSelected},          {"Delete", &PlayoutDock::deleteSelected},
 			    {"Chain times from here", &PlayoutDock::chain}, {"Copy day", &PlayoutDock::copyDay},
-			    {"Copy time range", &PlayoutDock::copyRange},  {"Clear day", &PlayoutDock::clearDay},
+			    {"Copy time range", &PlayoutDock::copyRange},  {"Copy week", &PlayoutDock::copyWeek},
+			    {"Copy month", &PlayoutDock::copyMonth},        {"Clear day", &PlayoutDock::clearDay},
 			    {"Settings", &PlayoutDock::openSettings}};
 	int i = 0;
 	for (const Btn &b : btns) {
@@ -156,10 +188,24 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	});
 	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this]() { editSelected(); });
 	connect(m_table, &DropTable::filesDropped, this, [this](const QStringList &files) {
-		QStringList f = files;
-		addFiles(f, 0);
+		addFiles(files);
 	});
 	connect(m_rd, &Rundown::changed, this, &PlayoutDock::rebuild);
+	for (CalendarView *v : {m_week, m_month}) {
+		connect(v, &CalendarView::dayChosen, this, [this](const QDate &d) {
+			setDay(d);
+			m_tabs->setCurrentIndex(0); // open the day in the day list
+		});
+		connect(v, &CalendarView::gapMinutesChanged, this, [this, v]() {
+			for (CalendarView *o : {m_week, m_month})
+				if (o != v)
+					o->syncGapFromSettings();
+			v->refresh();
+			emit gapMinutesChanged();
+		});
+	}
+	connect(m_clockCk, &ClockCheck::updated, this, &PlayoutDock::refreshClock);
+	refreshClock();
 
 	m_clock.setInterval(1000);
 	connect(&m_clock, &QTimer::timeout, this, &PlayoutDock::refreshStates);
@@ -178,7 +224,19 @@ void PlayoutDock::setDay(const QDate &d)
 	m_day = d;
 	QSignalBlocker b(m_dateEdit);
 	m_dateEdit->setDate(d);
+	m_week->setSelectedDay(d);
+	m_month->setSelectedDay(d);
 	rebuild();
+}
+
+void PlayoutDock::refreshClock()
+{
+	if (m_clockCk->tooFar()) {
+		m_clockWarn->setText(ClockCheck::message(m_clockCk->offsetMs()));
+		m_clockWarn->show();
+	} else {
+		m_clockWarn->hide();
+	}
 }
 
 bool PlayoutDock::fileExists(const QString &path)
@@ -223,10 +281,14 @@ void PlayoutDock::rebuild()
 			return w;
 		};
 		cell(ColStart, m_rd->timeOf(it.startMs).toString("HH:mm:ss"))->setData(Qt::UserRole, it.id);
-		cell(ColEnd, it.durationMs > 0 ? m_rd->timeOf(it.endMs()).toString("HH:mm:ss") : "?");
-		cell(ColLength, formatLength(it.durationMs));
+		cell(ColEnd, it.durationMs > 0 ? m_rd->timeOf(it.airEndMs()).toString("HH:mm:ss") : "?");
+		cell(ColLength, formatLength(it.durationMs > 0 ? it.airEndMs() - it.startMs : 0));
 		cell(ColTitle, it.title);
-		cell(ColSource, it.kind == Item::File ? QFileInfo(it.path).fileName() : "Live: " + it.scene);
+		QString src = it.kind == Item::File ? QFileInfo(it.path).fileName() : "Live: " + it.scene;
+		if (it.kind == Item::File && (it.inPointMs > 0 || it.outPointMs > 0))
+			src += "  [" + (it.inPointMs > 0 ? formatLength(it.inPointMs) : QString("0:00:00")) + " to " +
+			       (it.outPointMs > 0 ? formatLength(it.outPointMs) : QString("end")) + "]";
+		cell(ColSource, src);
 		cell(ColState, QString());
 	}
 	m_table->clearSelection();
@@ -263,7 +325,7 @@ void PlayoutDock::refreshStates()
 		if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
 			states << "On air";
 			color = QColor(60, 170, 90);
-		} else if (it->durationMs > 0 && it->endMs() <= now) {
+		} else if (it->durationMs > 0 && it->airEndMs() <= now) {
 			states << "Aired";
 		} else if (nextItem && nextItem->id == id) {
 			states << "Next";
@@ -298,10 +360,10 @@ void PlayoutDock::refreshStates()
 		if (mode == PlayoutEngine::Mode::Filler) {
 			air = "ON AIR: Filler (" + m_settings->fillerTitle + ")";
 		} else if (const auto it = m_rd->find(m_engine->currentItemId())) {
-			const qint64 left = std::max<qint64>(0, it->endMs() - now);
+			const qint64 left = std::max<qint64>(0, it->airEndMs() - now);
 			air = QString("ON AIR: %1   %2 to %3   %4 left")
 				      .arg(it->title, m_rd->timeOf(it->startMs).toString("HH:mm:ss"),
-					   m_rd->timeOf(it->endMs()).toString("HH:mm:ss"), formatLength(left));
+					   m_rd->timeOf(it->airEndMs()).toString("HH:mm:ss"), formatLength(left));
 		} else {
 			air = "ON AIR: nothing";
 		}
@@ -344,6 +406,13 @@ void PlayoutDock::addLive()
 
 void PlayoutDock::addFilesDialog()
 {
+	addFiles({});
+}
+
+// Open the Add files dialog (with `initial` already listed). It probes the lengths and shows when each
+// file will air; on OK the files are added back to back from the chosen start.
+void PlayoutDock::addFiles(const QStringList &initial)
+{
 	std::optional<qint64> sel, last;
 	if (const auto cur = m_rd->find(selectedId()))
 		if (cur->durationMs > 0)
@@ -355,56 +424,27 @@ void PlayoutDock::addFilesDialog()
 			e = std::max(e, i.endMs());
 		last = e;
 	}
-	AddFilesDialog dlg(m_rd, m_day, sel, last, {}, this);
-	if (dlg.exec() == QDialog::Accepted)
-		addFiles(dlg.files(), dlg.startMs());
-}
-
-// Probe every file's length, then add them back to back from startMs (0 means ask).
-void PlayoutDock::addFiles(const QStringList &files, qint64 startMs)
-{
-	if (files.isEmpty())
+	AddFilesDialog dlg(m_rd, m_day, sel, last, initial, this);
+	if (dlg.exec() != QDialog::Accepted)
 		return;
-	if (startMs == 0) {
-		std::optional<qint64> sel, last;
-		if (const auto cur = m_rd->find(selectedId()))
-			if (cur->durationMs > 0)
-				sel = cur->endMs();
-		const QList<Item> day = m_rd->itemsOnDay(m_day);
-		if (!day.isEmpty()) {
-			qint64 e = 0;
-			for (const Item &i : day)
-				e = std::max(e, i.endMs());
-			last = e;
-		}
-		AddFilesDialog dlg(m_rd, m_day, sel, last, files, this);
-		if (dlg.exec() != QDialog::Accepted)
-			return;
-		addFiles(dlg.files(), dlg.startMs());
+	const QList<FileEntry> entries = dlg.entries();
+	if (entries.isEmpty())
 		return;
-	}
-	auto durations = std::make_shared<QVector<qint64>>(files.size(), -1);
-	auto pending = std::make_shared<int>(files.size());
-	QEventLoop loop;
-	QApplication::setOverrideCursor(Qt::WaitCursor);
-	for (int i = 0; i < files.size(); ++i) {
-		MediaProbe::probe(files[i], this, [=, &loop](qint64 ms) {
-			(*durations)[i] = ms;
-			if (--*pending == 0)
-				loop.quit();
-		});
-	}
-	loop.exec();
-	QApplication::restoreOverrideCursor();
+	const qint64 startMs = dlg.startMs();
 	qint64 cursor = startMs;
 	int unreadable = 0;
-	for (int i = 0; i < files.size(); ++i) {
+	for (const FileEntry &fe : entries) {
 		Item it;
 		it.kind = Item::File;
-		it.path = files[i];
-		it.title = QFileInfo(files[i]).completeBaseName().replace('_', ' ');
+		it.path = fe.path;
+		it.title = QFileInfo(fe.path).completeBaseName().replace('_', ' ');
 		it.startMs = cursor;
-		it.durationMs = std::max<qint64>(0, (*durations)[i]);
+		it.fileLengthMs = std::max<qint64>(0, fe.fileLengthMs);
+		it.inPointMs = fe.inMs;
+		it.outPointMs = (it.fileLengthMs > 0 && fe.outMs >= it.fileLengthMs) ? 0 : fe.outMs;
+		if (it.outPointMs > 0 && it.outPointMs <= it.inPointMs)
+			it.outPointMs = 0;
+		it.durationMs = it.playLenMs();
 		if (it.durationMs <= 0)
 			++unreadable;
 		m_rd->add(it);
@@ -441,6 +481,19 @@ void PlayoutDock::chain()
 	m_rd->chainFrom(id);
 }
 
+// A copy that removes anything, or writes a lot, is counted first (nothing changed yet) and the operator
+// confirms the numbers. Small Add copies go straight through.
+static bool confirmCopy(QWidget *parent, const QString &title, const CopyPreview &pv, int targetUnits, const QString &unit)
+{
+	if (pv.removeItems == 0 && pv.writeItems < 100)
+		return true;
+	QString msg = QString("This writes %1 item(s) on %2 day(s), over %3 %4.").arg(pv.writeItems).arg(pv.writeDays).arg(targetUnits).arg(unit);
+	if (pv.removeItems > 0)
+		msg += QString("\n\nReplace removes %1 item(s) that are in those days now.").arg(pv.removeItems);
+	msg += "\n\nThere is no undo. Continue?";
+	return QMessageBox::question(parent, title, msg) == QMessageBox::Yes;
+}
+
 void PlayoutDock::copyDay()
 {
 	CopyDialog dlg(m_rd, m_day, false, this);
@@ -448,6 +501,10 @@ void PlayoutDock::copyDay()
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
+		return;
+	CopyPreview pv;
+	m_rd->copyDay(m_day, t, dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy day", pv, int(t.size()), "day(s)"))
 		return;
 	m_rd->copyDay(m_day, t, dlg.mode());
 }
@@ -460,7 +517,43 @@ void PlayoutDock::copyRange()
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
 		return;
+	CopyPreview pv;
+	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy time range", pv, int(t.size()), "day(s)"))
+		return;
 	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
+}
+
+void PlayoutDock::copyWeek()
+{
+	CopyWeekDialog dlg(m_rd, m_day, this);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+	const QList<QDate> t = dlg.targets();
+	if (t.isEmpty())
+		return;
+	CopyPreview pv;
+	m_rd->copyWeek(dlg.blockStart(), t, dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy week", pv, int(t.size()), "week(s)"))
+		return;
+	const int n = m_rd->copyWeek(dlg.blockStart(), t, dlg.mode());
+	QMessageBox::information(this, "Copy week", QString("Copied %1 item(s) onto %2 week(s).").arg(n).arg(t.size()));
+}
+
+void PlayoutDock::copyMonth()
+{
+	CopyMonthDialog dlg(m_rd, m_day, this);
+	if (dlg.exec() != QDialog::Accepted)
+		return;
+	const QList<QDate> t = dlg.targets();
+	if (t.isEmpty())
+		return;
+	CopyPreview pv;
+	m_rd->copyMonth(dlg.sourceMonth(), t, dlg.align(), dlg.mode(), &pv);
+	if (!confirmCopy(this, "Copy month", pv, int(t.size()), "month(s)"))
+		return;
+	const CopyReport rep = m_rd->copyMonth(dlg.sourceMonth(), t, dlg.align(), dlg.mode());
+	QMessageBox::information(this, "Copy month", monthCopyReport(rep, t.size()));
 }
 
 void PlayoutDock::clearDay()

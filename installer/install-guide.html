@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EVO TV Playout {{VERSION}}: install guide</title>
+<style>
+  :root {
+    --page: #efece6;
+    --surface: #e5e1d8;
+    --ink: #1d1f23;
+    --muted: #55585f;
+    --brand: #1f4fb4;
+    --brand-ink: #f4f2ee;
+    --warn: #f0dcc0;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--page); }
+  body {
+    margin: 0;
+    color: var(--ink);
+    font: 17px/1.6 "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 56px 24px 96px; }
+  header h1 { font-size: 40px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.01em; }
+  header p { margin: 0; color: var(--muted); font-size: 18px; max-width: 34em; }
+  nav { margin: 32px 0 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+  nav a {
+    color: var(--ink); text-decoration: none; background: var(--surface);
+    padding: 8px 14px; border-radius: 8px; font-size: 15px;
+  }
+  nav a:hover { background: var(--ink); color: var(--page); }
+  h2 { font-size: 28px; margin: 64px 0 12px; line-height: 1.2; }
+  h3 { font-size: 20px; margin: 32px 0 6px; }
+  p { margin: 0 0 14px; max-width: 40em; }
+  ul, ol { margin: 0 0 16px; padding-left: 1.3em; max-width: 40em; }
+  li { margin-bottom: 6px; }
+  a { color: var(--brand); }
+  code, kbd {
+    font: 15px Consolas, "Cascadia Mono", monospace; background: var(--surface);
+    padding: 1px 6px; border-radius: 4px; word-break: break-word;
+  }
+  .step { display: grid; grid-template-columns: 44px 1fr; gap: 0 14px; margin: 28px 0; }
+  .num {
+    width: 44px; height: 44px; border-radius: 22px; background: var(--brand); color: var(--brand-ink);
+    font-weight: 700; font-size: 20px; display: flex; align-items: center; justify-content: center;
+  }
+  .step h3 { margin: 6px 0 6px; }
+  .shot { display: block; max-width: 100%; height: auto; border-radius: 8px; margin: 12px 0 8px; }
+  .caption { color: var(--muted); font-size: 15px; margin: 0 0 14px; }
+  .note { background: var(--surface); border-radius: 10px; padding: 16px 20px; margin: 18px 0; max-width: 40em; }
+  .note.warn { background: var(--warn); }
+  .note p:last-child, .note ul:last-child { margin-bottom: 0; }
+  .note strong:first-child { display: block; margin-bottom: 4px; }
+  dl { margin: 0 0 16px; max-width: 40em; }
+  dt { font-weight: 700; margin-top: 14px; }
+  dd { margin: 2px 0 0; }
+  table { border-collapse: collapse; width: 100%; max-width: 40em; margin: 8px 0 18px; font-size: 16px; }
+  th, td { text-align: left; padding: 10px 14px; vertical-align: top; }
+  th { background: var(--ink); color: var(--page); font-weight: 600; }
+  tbody tr:nth-child(odd) td { background: var(--surface); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 700px) {
+    header h1 { font-size: 30px; }
+    .two { grid-template-columns: 1fr; }
+    .step { grid-template-columns: 36px 1fr; gap: 0 10px; }
+    .num { width: 36px; height: 36px; border-radius: 18px; font-size: 17px; }
+  }
+  @media print { nav { display: none; } .wrap { padding-top: 0; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>EVO TV Playout {{VERSION}}</h1>
+  <p>How to put the EVO TV Playout plugin on the streaming PC, what each screen means, and what to do if something does not work.</p>
+  <nav>
+    <a href="#before">Before you start</a>
+    <a href="#install">Install</a>
+    <a href="#first">First time in OBS</a>
+    <a href="#trouble">If something goes wrong</a>
+    <a href="#manual">Manual install</a>
+    <a href="#update">Update and uninstall</a>
+  </nav>
+</header>
+
+<h2 id="before">Before you start</h2>
+<p>EVO TV Playout is a plugin for OBS Studio. It plays the schedule you set inside OBS. This page walks through installing it on a Windows PC from the zip you were given.</p>
+
+<table>
+  <thead><tr><th>What the PC needs</th><th>Details</th></tr></thead>
+  <tbody>
+    <tr><td>Windows</td><td>Windows 10 or Windows 11, 64-bit.</td></tr>
+    <tr><td>OBS Studio</td><td>Version 32 or 33 is what the plugin is made for. Version 30 or 31 may work, older does not. Get it from <a href="https://obsproject.com/download">obsproject.com/download</a> and install it first. Setup does not download OBS for you.</td></tr>
+    <tr><td>Permission</td><td>Setup asks Windows for administrator permission once. If you use a standard account, Windows asks for an administrator password.</td></tr>
+    <tr><td>Microsoft Visual C++ runtime</td><td>Included. Setup installs it only if this PC has an older one or none. It is Microsoft's own installer, version 14.52.</td></tr>
+    <tr><td>Windows Media Foundation</td><td>Already part of Windows 10 and 11. Missing only on the N and KN editions of Windows, see <a href="#trouble-n">Windows N edition</a>.</td></tr>
+    <tr><td>Internet</td><td>Not needed to install. The plugin only uses the internet for the optional EVO TV report and clock check once you type an EVO TV address in its Settings.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="install">Install</h2>
+
+<div class="step">
+  <div class="num">1</div>
+  <div>
+    <h3>Unzip and close OBS</h3>
+    <p>Right-click <code>EVO TV Playout.zip</code> and choose Extract All. Do not run Setup from inside the zip window. Then close OBS Studio. Look near the clock too, OBS can hide in the tray (the small arrow at the right of the taskbar).</p>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">2</div>
+  <div>
+    <h3>Start Setup</h3>
+    <p>Double-click <code>EVO TV Playout Setup {{VERSION}}.exe</code>.</p>
+    <div class="note warn">
+      <strong>Windows says "Windows protected your PC"</strong>
+      <p>Setup is not digitally signed, so Windows SmartScreen is cautious about it. Click <strong style="display:inline">More info</strong>, then <strong style="display:inline">Run anyway</strong>. Then answer Yes to the question about allowing changes to your device.</p>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">3</div>
+  <div>
+    <h3>Welcome, licence, what this installs</h3>
+    <p>Three pages to read. Welcome says what Setup will do. The licence is the GNU General Public License version 2, the free software licence the plugin is shared under: choose "I accept the agreement". The next page lists exactly what goes on the PC and what Setup never touches.</p>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">4</div>
+  <div>
+    <h3>Where is OBS Studio?</h3>
+    <img class="shot" src="<!--SHOT:setup-obs-->" alt="Setup page Where is OBS Studio, showing OBS 32.1.2 found">
+    <p class="caption">Setup looked for OBS in the Windows records and the usual folders, and read its version from the program itself.</p>
+    <ul>
+      <li><strong>Normal OBS</strong>: leave the first choice selected. Setup shows the OBS it found and its version.</li>
+      <li><strong>OBS not found</strong>: the page says so and offers a button that opens the official download page. Install OBS, then run Setup again. You may also continue anyway, if you will install OBS afterwards.</li>
+      <li><strong>A portable OBS, or OBS in another folder</strong>: choose the second option and Browse to the folder that holds <code>bin\64bit\obs64.exe</code>. The plugin then goes into that OBS folder.</li>
+      <li><strong>Older than version 30</strong>: Setup warns you and suggests updating OBS first.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">5</div>
+  <div>
+    <h3>Checking this PC</h3>
+    <img class="shot" src="<!--SHOT:setup-check-->" alt="Setup page Checking this PC listing Windows, OBS Studio, OBS is closed, Visual C++ runtime and Media Foundation">
+    <p class="caption">Nothing has been changed yet. Each line is a result.</p>
+    <dl>
+      <dt>OK</dt><dd>Nothing to do.</dd>
+      <dt>NEEDS ACTION</dt><dd>Fix it, then press <strong>Check again</strong>. For "OBS is closed" this means close OBS. Setup will not continue while OBS is running, because a running OBS keeps the plugin file locked. It asks you to close OBS and press Retry.</dd>
+      <dt>Will be installed</dt><dd>For the Microsoft Visual C++ runtime. Setup installs it quietly in the next steps. This can take about a minute and Windows may ask for a restart afterwards.</dd>
+    </dl>
+    <img class="shot" src="<!--SHOT:setup-obs-running-->" alt="Message: OBS Studio is running, close OBS then press Retry">
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">6</div>
+  <div>
+    <h3>Ready to install</h3>
+    <img class="shot" src="<!--SHOT:setup-ready-->" alt="Ready to Install page listing OBS, the plugin folder, the runtime and the schedule note">
+    <p>The summary says where the plugin will go, whether the runtime will be installed, and that your schedule and settings are not touched. Press <strong>Install</strong>. It takes a few seconds, longer if the runtime has to be installed.</p>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">7</div>
+  <div>
+    <h3>Finish</h3>
+    <img class="shot" src="<!--SHOT:setup-finished-->" alt="Final page with the next steps">
+    <p>The last page repeats the next steps (the next section). Leave "Open the install guide" ticked if you want this page again. If Setup says a restart is needed, restart Windows before opening OBS.</p>
+  </div>
+</div>
+
+<h2 id="first">First time in OBS</h2>
+
+<div class="step">
+  <div class="num">1</div>
+  <div>
+    <h3>Open the dock</h3>
+    <p>Start OBS Studio. In the menu choose <strong>Docks</strong>, then <strong>EVO TV Playout</strong>. The dock opens as a panel and stays there from now on. If it floats, drag it by its title into the OBS window.</p>
+    <img class="shot" src="<!--SHOT:dock-->" alt="The EVO TV Playout dock in OBS">
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">2</div>
+  <div>
+    <h3>Fill in Settings</h3>
+    <p>In the dock press <strong>Settings</strong>. Set the <strong>Filler video</strong> (plays in the gaps), the <strong>EVO TV address</strong>, the <strong>Stream id</strong> and the <strong>Playout secret</strong>. Ask the EVO TV team for the last three. Your schedule is made with <strong>Add files</strong> and <strong>Add live block</strong>, then press <strong>Automation</strong> to switch it on.</p>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">3</div>
+  <div>
+    <h3>Set the transition to Cut</h3>
+    <p>In the OBS panel <strong>Scene Transitions</strong> choose <strong>Cut</strong>. A fade would show a blend between two videos. Leave <strong>Studio Mode</strong> off unless you really need it.</p>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">4</div>
+  <div>
+    <h3>Make the PC clock right</h3>
+    <p>The schedule follows the PC clock and time zone. In Windows open <strong>Settings, Time &amp; language, Date &amp; time</strong>. Turn on <strong>Set time automatically</strong>. Set the time zone to Lagos, which Windows calls <strong>(UTC+01:00) West Central Africa</strong>. The dock shows an orange warning if the clock is more than 2 seconds off.</p>
+  </div>
+</div>
+
+<div class="step">
+  <div class="num">5</div>
+  <div>
+    <h3>Optional: open OBS when Windows starts</h3>
+    <p>In the dock Settings tick <strong>Open OBS when Windows starts</strong>. Also keep <strong>Start streaming again after a crash or power cut</strong> ticked, so a restart comes back on air at the right point of the schedule.</p>
+  </div>
+</div>
+
+<h2 id="trouble">If something goes wrong</h2>
+
+<h3>The dock is not in the Docks menu</h3>
+<ol>
+  <li>Close OBS completely and open it again (Setup only copies files, OBS reads them at start).</li>
+  <li>Open the OBS log: in OBS choose <strong>Help, Log Files, View Current Log</strong>. Or open the folder <code>%APPDATA%\obs-studio\logs</code> (for a portable OBS, <code>config\obs-studio\logs</code> inside the OBS folder) and open the newest file.</li>
+  <li>Search the log for <code>evotv-playout</code>. A good start has the line <code>[evotv-playout] loaded version {{VERSION}}</code>.</li>
+  <li>If you instead find <code>Failed to load module</code> or <code>plugin failed to load</code> with <code>evotv-playout.dll</code>, one of these is the cause:
+    <ul>
+      <li>The Microsoft Visual C++ runtime is missing or too old. Run <code>Manual install\Prerequisites\vc_redist.x64.exe</code>, restart Windows.</li>
+      <li>Windows Media Foundation is missing (Windows N edition), see below.</li>
+      <li>The file is in the wrong place. Run Setup again and choose the correct OBS.</li>
+      <li>OBS is older than version 30, or is the 32-bit program. Install the current 64-bit OBS.</li>
+    </ul>
+  </li>
+</ol>
+
+<h3 id="trouble-n">Windows N edition: Media Feature Pack</h3>
+<p>Windows 10 or 11 N and KN editions leave out the media parts of Windows. The plugin needs them to read the length of video files, and cannot load without them. Setup tells you when it finds them missing. To add them: open Windows <strong>Settings, Apps, Optional features, View features</strong>, search for <strong>Media Feature Pack</strong>, tick it, Install, then restart Windows. Then open OBS again. If your Windows is not up to date, run Windows Update first.</p>
+
+<h3>"Windows protected your PC"</h3>
+<p>Expected, Setup is not digitally signed. Click <strong>More info</strong>, then <strong>Run anyway</strong>. If the Setup file was sent through a messaging app or email, Windows may have marked it as downloaded: right-click the zip file, choose Properties, tick <strong>Unblock</strong> if it is there, press OK, then unzip again.</p>
+
+<h3>Setup will not continue because OBS is running</h3>
+<p>Close OBS from the window and from the tray icon near the clock. If it still counts as running, open Task Manager (<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Esc</kbd>), find <strong>OBS Studio</strong>, and choose End task. Then press Retry in Setup.</p>
+
+<h3>The schedule runs at the wrong time</h3>
+<p>Plugin times use the time zone of the PC. In <strong>Settings, Time &amp; language, Date &amp; time</strong> check that the time zone is <strong>(UTC+01:00) West Central Africa</strong> for Lagos, and that <strong>Set time automatically</strong> is on. The dock line under the date names the zone it uses ("Times in ...").</p>
+
+<h3>The PC clock is off</h3>
+<p>The dock shows an orange line "PC clock is N s off". In <strong>Settings, Time &amp; language, Date &amp; time</strong> turn on <strong>Set time automatically</strong> and press <strong>Sync now</strong>. The plugin never changes the clock itself. The check needs the EVO TV address in the plugin Settings and the PC to be online.</p>
+
+<h3>Setup says it could not install the Visual C++ runtime</h3>
+<p>The plugin files are still copied. Run <code>Manual install\Prerequisites\vc_redist.x64.exe</code> by hand (double-click, accept, Install), restart Windows, then open OBS.</p>
+
+<h2 id="manual">Manual install, if Setup cannot be used</h2>
+<p>The <code>Manual install</code> folder has the plain files.</p>
+<ol>
+  <li>Close OBS.</li>
+  <li>If the PC has no recent Microsoft Visual C++ runtime, run <code>Prerequisites\vc_redist.x64.exe</code> first.</li>
+  <li>Double-click <code>Install manually.cmd</code>. Windows asks for administrator permission, then the files are copied to <code>C:\ProgramData\obs-studio\plugins\evotv-playout</code>.</li>
+  <li>Open OBS and follow "First time in OBS" above.</li>
+</ol>
+<p>Fully by hand: copy <code>evotv-playout.dll</code> to <code>C:\ProgramData\obs-studio\plugins\evotv-playout\bin\64bit\</code> and the <code>data</code> folder to <code>C:\ProgramData\obs-studio\plugins\evotv-playout\data\</code>. For a portable OBS, copy the dll to <code>obs-plugins\64bit</code> and the data folder to <code>data\obs-plugins\evotv-playout</code> inside the OBS folder. A manual install is not listed in Apps and Features, delete those two folders to remove it.</p>
+
+<h2 id="update">Update and uninstall</h2>
+<h3>Update</h3>
+<p>Run the new Setup. It replaces the plugin files and keeps your schedule and settings. They live in <code>%APPDATA%\obs-studio\plugin_config\evotv-playout</code> (portable OBS: <code>config\obs-studio\plugin_config\evotv-playout</code> inside the OBS folder).</p>
+<h3>Uninstall</h3>
+<p>Close OBS. In Windows open <strong>Settings, Apps, Installed apps</strong>, find <strong>EVO TV Playout</strong> and choose Uninstall (or use the Start menu entry). Setup removes the plugin files, then asks whether to keep your schedule and settings. <strong>Yes</strong> keeps them, and is the default, so a later install picks up where you left off. <strong>No</strong> deletes them for good. The "Open OBS when Windows starts" shortcut, if you ticked it, is yours to remove: untick it in the plugin Settings before uninstalling.</p>
+<img class="shot" src="<!--SHOT:uninstall-keep-->" alt="Uninstall question: keep your schedule and settings">
+
+<h3>For IT: command line</h3>
+<p>Setup accepts the standard Inno Setup switches: <code>/SILENT</code>, <code>/VERYSILENT</code>, <code>/SUPPRESSMSGBOXES</code>, <code>/NORESTART</code>, <code>/LOG="file"</code>. Add <code>/OBSDIR="D:\OBS"</code> to install into another OBS folder. Without it a silent install goes to <code>C:\ProgramData\obs-studio\plugins\evotv-playout</code>.</p>
+
+</div>
+</body>
+</html>

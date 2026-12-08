@@ -57,10 +57,21 @@ target_sources(
     src/playout-dock.hpp
     src/dialogs.cpp
     src/dialogs.hpp
+    src/startup.cpp
+    src/startup.hpp
+    src/clock-check.cpp
+    src/clock-check.hpp
+    src/calendar-view.cpp
+    src/calendar-view.hpp
 )
 
 if(WIN32)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys shell32 uuid)
+endif()
+
+# Keep the build machine's folder out of the shipped dll (the debug path it carries); the dll only records the pdb name.
+if(MSVC)
+  target_link_options(${CMAKE_PROJECT_NAME} PRIVATE /PDBALTPATH:%_PDB%)
 endif()
 
 # Unit tests: a plain executable with its own asserts (Qt Test is not in the deps).
@@ -77,3 +88,16 @@ add_custom_command(
 add_test(NAME rundown-tests COMMAND rundown-tests)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# Media Foundation length probe test (needs a clip made by tools/make-test-clips.mjs).
+if(WIN32)
+  add_executable(probe-test tests/probe-test.cpp src/media-probe.cpp src/media-probe.hpp)
+  target_link_libraries(probe-test PRIVATE Qt6::Core mfplat mfreadwrite mfuuid ole32 propsys)
+  set_target_properties(probe-test PROPERTIES AUTOMOC ON)
+  add_custom_command(
+    TARGET probe-test
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:probe-test> $<TARGET_FILE_DIR:probe-test>
+    COMMAND_EXPAND_LISTS
+  )
+endif()

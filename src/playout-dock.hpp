@@ -6,11 +6,14 @@
 #include <QDateEdit>
 #include <QLabel>
 #include <QHash>
+#include <QTabWidget>
 
 #include "rundown.hpp"
 
 struct Settings;
 class PlayoutEngine;
+class ClockCheck;
+class CalendarView;
 
 class DropTable : public QTableWidget {
 	Q_OBJECT
@@ -28,11 +31,15 @@ protected:
 class PlayoutDock : public QWidget {
 	Q_OBJECT
 public:
-	PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, QWidget *parent = nullptr);
+	PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, QWidget *parent = nullptr);
 	void openSettings();
+	QTabWidget *tabs() const { return m_tabs; }
+	CalendarView *weekView() const { return m_week; }
+	CalendarView *monthView() const { return m_month; }
 
 signals:
 	void settingsChanged();
+	void gapMinutesChanged(); // the calendar threshold was changed: save the settings
 
 private slots:
 	void rebuild();
@@ -44,12 +51,15 @@ private slots:
 	void chain();
 	void copyDay();
 	void copyRange();
+	void copyWeek();
+	void copyMonth();
+	void refreshClock();
 	void clearDay();
 
 private:
 	QString selectedId() const;
 	QStringList selectedIds() const;
-	void addFiles(const QStringList &files, qint64 startMs);
+	void addFiles(const QStringList &initial);
 	void setDay(const QDate &d);
 	bool fileExists(const QString &path);
 
@@ -58,7 +68,10 @@ private:
 	PlayoutEngine *m_engine;
 	QDate m_day;
 	DropTable *m_table;
-	QLabel *m_onAir, *m_next, *m_zone, *m_hint;
+	QLabel *m_onAir, *m_next, *m_zone, *m_hint, *m_clockWarn;
+	ClockCheck *m_clockCk;
+	QTabWidget *m_tabs;
+	CalendarView *m_week, *m_month;
 	QPushButton *m_auto;
 	QDateEdit *m_dateEdit;
 	QTimer m_clock;
