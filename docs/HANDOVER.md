@@ -313,6 +313,14 @@ SHIPPED 8 December 2026 (owner: "Ship"): website first (evo-tv #305, #306, #307,
 
 ## The Install update button, v0.4.0 (8 December 2026, night)
 
+**SHIPPED (owner: "ship", 8 December 2026):** PR #9 merged to dev (2d7b8b4), release PR #10 dev to main (ce11ef7),
+release v0.4.0 (Latest) with the Revision 5 zip. GitHub's API answers releases/latest with tag v0.4.0 and the digest
+sha256:2cfc9fb9...aac62 (the one the button checks). From now on every PC on 0.4.0 sees newer releases in its dock;
+PCs on 0.3.1 or older install 0.4.0 by hand once. To release the next version: bump buildspec.json, CHANGELOG.md,
+`node tools/package.mjs --revision N --note "date"`, run `check.mjs https` and the e2e, PR dev to main, `gh release
+create vX.Y.Z <zip> --target main` (the asset must keep the name EVO TV Playout.zip, which GitHub stores as
+EVO.TV.Playout.zip). Revision 5 is now sent: never write into it again.
+
 Owner, in session 8 December 2026: "I approve: merge plugin PR #7 ... create release v0.3.1 with the Revision 4 zip ...
 Then build the Install update button exactly per inbox row 16 ... Gates first, prove it with a local fake release feed
 in the portable OBS 33.0.3, run check.mjs https every release, then PR to dev and ask me before shipping."
