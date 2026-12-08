@@ -661,6 +661,19 @@ const checks = {
 		if (nearest(c) !== "green") return fail("the website programme aired " + nearest(c) + " (" + c + "), not clip-b-green");
 		console.log(`OK sync-real ${Object.keys(ev.checks).length} observations against ${ev.base} (${ev.at}); the website programme aired ${nearest(c)} (take ${take[4]} ms), its live block switched the scene`);
 	},
+	// Quitting OBS while the library scan is measuring files (tools/exit-scan-test.mjs): the scan had started, was told to
+	// stop, OBS exited with 0 within a few seconds, the plugin unloaded, no crash report.
+	"exit-scan"() {
+		const f = join(TEST, "exit-scan.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/exit-scan-test.mjs)");
+		const r = JSON.parse(readFileSync(f, "utf8"));
+		const text = r.log && existsSync(r.log) ? readFileSync(r.log, "utf8") : "";
+		if (!/\[evotv-playout\] library scan started/.test(text)) return fail("the scan never started before OBS was closed");
+		if (!/\[evotv-playout\] library scan stopped at exit/.test(text)) return fail("OBS was not closed during the scan (no 'stopped at exit' line)");
+		if (/MUTATION/.test(text)) return fail("the log is from a mutated build");
+		if (r.exitCode !== 0 || r.exitMs > 5000 || r.scanStuck || !r.unloaded || r.crashReports !== 0) return fail("exit was not clean: " + JSON.stringify(r));
+		console.log(`OK exit-scan OBS closed in the middle of a scan of ${r.files} files, exit 0 in ${r.exitMs} ms, scan stopped, plugin unloaded, no crash report`);
+	},
 	"sync-ui"() {
 		const rows = syncRows("ui");
 		if (!rows) return;

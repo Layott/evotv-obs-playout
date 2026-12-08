@@ -99,6 +99,20 @@ async function playout(method, path, key, body) {
 	});
 	return { status: r.status, json: await r.json().catch(() => null) };
 }
+// Hands the given days back to the weekly rotation and revokes the key. Signs in again first: a session made at the
+// start can be gone by the end of a long hand walk. Says what actually happened, never what was meant to.
+async function cleanup(keyId, msList) {
+	await signIn().catch((e) => console.log("cleanup sign in: " + e.message));
+	const out = [];
+	for (const d of [...new Set(msList.map(lagosDay))]) {
+		const ok = await admin("DELETE", `/api/admin/playout-schedule?streamId=${STREAM}&date=${d}`).then(() => true, (e) => (console.log("hand back " + d + ": " + e.message), false));
+		out.push((ok ? "handed back " : "NOT handed back ") + d);
+	}
+	const revoked = await admin("DELETE", `/api/admin/playout-keys/${keyId}`).then(() => true, (e) => (console.log("revoke: " + e.message), false));
+	out.push(revoked ? "key revoked" : "key NOT revoked");
+	console.log("cleanup: " + out.join(", "));
+	return revoked;
+}
 const dayItems = async (ms) => (await admin("GET", `/api/admin/playout-schedule?streamId=${STREAM}&date=${lagosDay(ms)}`)).items;
 async function websiteItems(msList) {
 	const days = [...new Set(msList.map(lagosDay))];
@@ -177,10 +191,9 @@ if (MODE === "ui") {
 	while (!existsSync(STOP)) await sleep(1000);
 	await stopObs();
 	copyFileSync(join(cfg, "rundown.json"), join(test, "sync-real-ui-rundown.json"));
-	for (const d of [...new Set([Date.now(), Date.now() + 86400000].map(lagosDay))]) await admin("DELETE", `/api/admin/playout-schedule?streamId=${STREAM}&date=${d}`).catch(() => {});
-	await admin("DELETE", `/api/admin/playout-keys/${KEY_ID}`).catch((e) => console.log("revoke: " + e.message));
+	await cleanup(KEY_ID, [T, Date.now(), Date.now() + 86400000]);
 	rmSync(STOP, { force: true });
-	console.log("hand walk ended, key revoked, days handed back");
+	console.log("hand walk ended");
 	process.exit(0);
 }
 
@@ -287,8 +300,7 @@ const guide = await fetch(`${BASE}/api/schedule?date=${lagosDay(T + 115000)}`).t
 note("public guide shows the synced programme", JSON.stringify(guide).includes("Web B (website edit t2)"));
 
 // ------------------------------------------------------------------------------------------------------- cleanup
-for (const d of [...new Set([T, T + 700000].map(lagosDay))]) await admin("DELETE", `/api/admin/playout-schedule?streamId=${STREAM}&date=${d}`).catch((e) => console.log("hand back: " + e.message));
-await admin("DELETE", `/api/admin/playout-keys/${KEY_ID}`).catch((e) => console.log("revoke: " + e.message));
+await cleanup(KEY_ID, [T, T + 700000]);
 const afterRevoke = await playout("GET", "/api/playout/v1/whoami", KEY);
 note("revoked key is refused at once", afterRevoke.status === 401);
 

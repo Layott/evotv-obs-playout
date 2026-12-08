@@ -229,8 +229,10 @@ ABANDON: G16 backend copy of the rundown is outside this plugin brief, not start
 - [ ] G47: Hand walk in the dock and Settings (portable OBS, screenshots): shared folders add and remove, destination switches (Share the media list, Two-way sync) with the scope text from Test connection, dock lines Two-way sync and Media list, "From website" and "Website file, not found on this PC" rows, offline spell shows changes waiting and catches up
   EVIDENCE: pending
 
-- [ ] G48: Exit is safe while a library scan runs (no thread left inside the plugin when OBS unloads it), and the sync state does not grow without end
-  EVIDENCE: pending
+- [x] G48: Exit is safe while a library scan runs (no thread left inside the plugin when OBS unloads it), and the sync state does not grow without end
+  CHECK: node tools/check.mjs exit-scan sync
+  EXPECT: OK exit-scan
+  EVIDENCE: OK exit-scan OBS closed in the middle of a scan of 12000 files, exit 0 in 672 ms, scan stopped, plugin unloaded, no crash report (log: "library scan started" 1.4 s before "Shutting down", then "library scan stopped at exit", then "unloaded"). Honest note: with the shutdown wait removed (mutation run, log marked MUTATION) OBS also exited 0 with no crash report, because Windows ends the process and its threads right after unloading; the fix is kept as insurance (no work after unload, a part list is never sent), not claimed as a proven crash fix. State prune: unit tests in testStopAndPrune (OK sync 163, proven both ways)
 
 - [x] G49: Every earlier check still passes on the final DLL (unit, publish, contract, dashes, ui-rules, built, obslog)
   CHECK: node tools/check.mjs built unit publish sync contract dashes ui-rules

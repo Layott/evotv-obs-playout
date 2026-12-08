@@ -50,6 +50,10 @@ LibraryService::LibraryService(Settings *settings, PublishStatus *status, std::f
 
 void LibraryService::shutdown()
 {
+	if (m_stop->load())
+		return;
+	if (m_scanning)
+		blog(LOG_INFO, "[evotv-playout] library scan stopped at exit");
 	m_stop->store(true);
 	m_every.stop();
 	m_debounce.stop();
@@ -89,6 +93,7 @@ void LibraryService::scan()
 	}
 	m_scanning = true;
 	const QList<Sync::SharedFolder> folders = m_settings->sharedFolders;
+	blog(LOG_INFO, "[evotv-playout] library scan started folders=%d", int(folders.size()));
 	QPointer<LibraryService> self(this);
 	Sync::ProbeCache cache = m_cache;
 	const std::shared_ptr<std::atomic<bool>> stop = m_stop;
