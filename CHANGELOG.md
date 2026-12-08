@@ -3,7 +3,7 @@
 Every release is `vMAJOR.MINOR.PATCH`: MAJOR when something breaks for people or systems outside, MINOR when there is
 something new to see or use, PATCH for fixes only. The section headings below say which kind each release was.
 
-## 0.4.0 (not released yet)
+## 0.4.0 (8 December 2026)
 
 ### Added
 
