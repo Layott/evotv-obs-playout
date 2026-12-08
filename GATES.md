@@ -16,7 +16,7 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
 - [x] G3: Rundown unit tests pass (copy day, copy range, chain, overlaps, itemAt, JSON round trip, time zone)
   CHECK: node tools/check.mjs unit
   EXPECT: /OK unit \d+ passed, 0 failed/
-  EVIDENCE: OK unit 552 passed, 0 failed (was 218; 300 new for week, month, repeat until, summaries in three zones and DST; 34 more in the 8 December review: copy previews, 6000 item scale)
+  EVIDENCE: OK unit 606 passed, 0 failed after the Phase 2 groundwork review (54 new in testSync); before it 552 (was 218; 300 new for week, month, repeat until, summaries in three zones and DST; 34 more in the 8 December review: copy previews, 6000 item scale)
 
 - [x] G4: No em or en dash anywhere in the repo's own files
   CHECK: node tools/check.mjs dashes
@@ -73,7 +73,37 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
   EVIDENCE: PARTIAL. README (operator guide, updated 7 Dec), work log, inbox and docs/HANDOVER.md written. Project memory was NOT written by this agent (the lead owns the memory pointer)
 
 - [ ] G16: Backend keeps the copy of the rundown for the TV guide (endpoint + guide), on a branch with a PR
-  EVIDENCE: ABANDON: G16 backend copy of the rundown is outside this build brief (plugin only), not started
+  EVIDENCE: - [x] G35: The contract copy in docs/PLAYOUT-API.md is the shared contract, unchanged
+  CHECK: node tools/check.mjs contract
+  EXPECT: /OK contract identical to the shared copy/
+  EVIDENCE: OK contract identical to the shared copy (the plugin follows it; nothing in it was edited)
+
+- [x] G36: Payload builder, window, UTC, no paths, splitting, XMLTV writer, settings migration from v0.1.0, retry and reply decisions are unit tested
+  CHECK: node tools/check.mjs publish
+  EXPECT: /OK publish \d+ passed, 0 failed/
+  EVIDENCE: OK publish 147 passed, 0 failed after the 8 December review (11 new: updatedAt and generatedAt in the payload); before it 136 (Lagos, New York DST window, 12001 items give 3 requests of at most 5000, 70 days give 62 + 8, escaping of & < > quotes, zone offsets +0100 -0500 -0400 +0530, v0.1.0 file migrated with the same secret, key never in the saved file, 401 403 422 never retried, 503 retried at 2 5 15 60 120 s, Retry-After honoured and capped). Proven both ways: with decideRetry made to retry everything the check printed FAIL lines, restored it printed OK.
+
+- [x] G37: Live in the portable OBS 33.0.3 against tools/mock-site.mjs: the window is stored, a deleted item reaches the site, a revoked key shows the refusal in the dock, 503 503 then success shows the backoff, now airing and off air arrive, no path, scene or key leaves the PC
+  CHECK: node tools/check.mjs publish-live
+  EXPECT: /OK publish-live window 14 d/
+  EVIDENCE: OK publish-live window 14 d, 3 stored, edit reached the site, 401 after revoke, retry 503 503 200 at 2.0 s and 5.0 s, off air sent, no path or key leaked. Dock screenshots docs/screenshots/60 (Last sent 02:34, OK, XMLTV saved), 62 (Test connection: Connected to Mock Channel as Studio PC), 63 and 65 ("Not sent at 02:35: Refused (HTTP 401): That playout key is missing, unknown or revoked."). Proven both ways with doctored copies of the mock log (a ".mp4" in a title, the 401 removed, the off air message removed: each printed FAIL). Found while proving: no "streaming stopped" event reaches the plugin at OBS exit, so the exit hook sends off air itself. RE-RUN after the 8 December review fixes on the rebuilt DLL: OK publish-live (3 stored, edit reached the site, 401 after revoke, 503 503 200 at 2.0 s and 5.0 s, off air sent, no path or key leaked; Test connection pressed in the UI: "Connected to Mock Channel as Studio PC", docs/screenshots/70).
+
+- [x] G38: A v0.1.0 settings file keeps working: migrated to one legacy destination, the old endpoint and the old body, no schedule sent, old file kept
+  CHECK: node tools/check.mjs publish-legacy
+  EXPECT: /OK publish-legacy/
+  EVIDENCE: OK publish-legacy 2 reports to the old endpoint with the v0.1.0 body, settings migrated, old file kept (OBS log: "settings from v0.1.0 migrated"; body fields durationMin, live, startedAt, streamId, subtitle, title; Authorization with the old secret accepted). The earlier gates still pass on the new build: takes, black, live, nowairing, secret (the secret check now reads destinations[].keyDpapi), inout. Re-run on the rebuilt DLL after the review: OK publish-legacy, takes (11, worst 14 ms late), black, live, inout, nowairing, secret, resume.
+
+- [x] G39: XMLTV file: well formed, times with the zone offset, the same programmes and times the site stored
+  CHECK: node tools/check.mjs xmltv
+  EXPECT: /OK xmltv \d+ programmes, well formed/
+  EVIDENCE: OK xmltv (re-run 8 December on the rebuilt DLL: 4 programmes; the check now compares whole seconds, XMLTV has no milliseconds) 2 programmes, well formed, times with zone offset, same programmes and times as the site stored (the file read by System.Xml with no DTD resolution; a mid run copy with 5 programmes, title Tom &amp; Jerry &lt;S1&gt; &quot;quoted&quot;, is _test/xmltv-midrun-escaping.xml.txt)
+
+- [x] G40: Version 0.2.0 packaged as a NEW revision, Revision 1 untouched
+  CHECK: node tools/check.mjs package guide installer
+  EXPECT: /OK package \d+ bytes/
+  EVIDENCE: OK package 39220648 bytes 1A1200A674E18701F29390B67AAD46ABFF1C71F4ED71B07531FFCC67C286789A (rebuilt after the review with node tools/package.mjs --rebuild --revision 2; Revision 2 was never sent; release/EVO TV Playout 7 December 2026/Revision 2, 8 December 2026/EVO TV Playout.zip; Revision 1 untouched, 39,125,378 bytes, SHA-256 0A1EB140650472B5843298E6F29E155A6DC53DB7D13192F5137B091505D1D560 before and after). The guide, the wizard's last page and the README now say where the key is made (EVO TV admin, Streams > Playout keys). OK guide standalone, OK installer (install, upgrade, uninstall in a fake OBS folder).
+
+ABANDON: G16 backend copy of the rundown is outside this build brief (plugin only), not started
 
 - [x] G17: In and out points per file item: JSON v1 loads, v2 round trips, offset math, resume with an in point, out earlier than the slot end, copy carries them; on air the picture starts at the in point and the item stops at its out point
   CHECK: node tools/check.mjs unit inout
@@ -163,3 +193,13 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
   EVIDENCE: OK installer; proven both ways (with a wrong expected dll hash it prints FAIL). Also hand-driven in the portable OBS 33.0.3 copy: loaded line, dock, uninstall keep and delete (docs/screenshots/installer-01 to 16). NOT run: elevated ProgramData install, real VC++ install, Windows N, SmartScreen
 
 ABANDON: G16 backend copy of the rundown is outside this plugin brief, not started
+
+- [x] G41: Phase 2 groundwork: every item carries updatedAt (set on create and every edit, new on a copy, not changed by a measured file length), deletions kept 30 days as tombstones, rundown.json version 3 (1 and 2 load and default to the file time), the payload sends each item's updatedAt and generatedAt is the snapshot time
+  CHECK: node tools/check.mjs unit publish
+  EXPECT: /OK unit \d+ passed, 0 failed/
+  EVIDENCE: OK unit 606 and OK publish 147 (testSync and testUpdatedAt). Proven both ways: with the stamp on update and the bury on remove removed, the unit run printed 5 FAIL lines; restored it printed 0. Found in review: the engine's "file length learned" went through Rundown::update and would have stamped every aired item as edited, so it now uses Rundown::learnFileLength (no stamp). Live: the mock log shows each item with updatedAt, a v2 rundown.json loaded with the file time as updatedAt, generatedAt within 300 ms before the request (check publish-multi)
+
+- [x] G42: Several destinations at once, and the retries: one failing and one hung destination never hold up another, 429 Retry-After is honoured, removing a destination cancels its waiting retry, exit off air costs at most the stated 1.5 s
+  CHECK: node tools/check.mjs publish-multi
+  EXPECT: /OK publish-multi/
+  EVIDENCE: OK publish-multi (tools/publish-multi-test.mjs, portable OBS 33.0.3, three mocks on loopback). A answered 429 twice with Retry-After 4 and was retried 4.0 s later; B failed every schedule with 503 and was retried at 2, 5, 15, 60 s while A stored the schedule at once; "Site B" was removed in the Settings dialog 119 s in, its 120 s retry was due at 208 s and nothing reached B up to 240 s. Exit with a hung third site: first measured 2252 and 2621 ms against 854 ms (1.4 to 1.8 s more), so the wait was lowered from 1.5 s to 1 s and re-measured: 2048 and 1767 ms (0.9 to 1.2 s more); the check fails above 1.5 s more. BUG FOUND AND FIXED by this run: a retry timer remembered the generation it was created in, so after a newer publish or report no retry ever fired again (the old build: the second 429 on A was never retried). Proven both ways: the check fails on the old build's log ("no 429 followed by a successful now-airing on A") and passes on the fixed one. Also fixed: a retry for a switched off destination checked only that it existed; the legacy destination now obeys the https rule too

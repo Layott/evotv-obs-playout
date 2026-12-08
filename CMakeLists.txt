@@ -51,6 +51,12 @@ target_sources(
     src/secret-store.hpp
     src/now-airing.cpp
     src/now-airing.hpp
+    src/playout-http.cpp
+    src/playout-http.hpp
+    src/publish-core.cpp
+    src/publish-core.hpp
+    src/publisher.cpp
+    src/publisher.hpp
     src/playout-engine.cpp
     src/playout-engine.hpp
     src/playout-dock.cpp
@@ -86,6 +92,32 @@ add_custom_command(
   COMMAND_EXPAND_LISTS
 )
 add_test(NAME rundown-tests COMMAND rundown-tests)
+
+# Publishing tests: payloads, XMLTV, settings migration, retry decisions (Qt Core only, no OBS).
+add_executable(
+  publish-tests
+  tests/publish-tests.cpp
+  src/publish-core.cpp
+  src/publish-core.hpp
+  src/rundown.cpp
+  src/rundown.hpp
+  src/settings.cpp
+  src/settings.hpp
+  src/secret-store.cpp
+  src/secret-store.hpp
+)
+target_link_libraries(publish-tests PRIVATE Qt6::Core)
+if(WIN32)
+  target_link_libraries(publish-tests PRIVATE crypt32)
+endif()
+set_target_properties(publish-tests PROPERTIES AUTOMOC ON)
+add_custom_command(
+  TARGET publish-tests
+  POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:publish-tests> $<TARGET_FILE_DIR:publish-tests>
+  COMMAND_EXPAND_LISTS
+)
+add_test(NAME publish-tests COMMAND publish-tests)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 

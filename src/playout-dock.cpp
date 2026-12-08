@@ -57,8 +57,8 @@ void DropTable::dropEvent(QDropEvent *e)
 
 // -------------------------------------------------------------------------------------- PlayoutDock
 
-PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, QWidget *parent)
-	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock)
+PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, QWidget *parent)
+	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock), m_status(status)
 {
 	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
@@ -92,6 +92,13 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	}
 	m_clockWarn->hide();
 	lay->addWidget(m_clockWarn);
+
+	// Publishing: one line per destination (schedule and now airing), and the XMLTV file
+	m_publish = new QLabel;
+	m_publish->setWordWrap(true);
+	m_publish->setTextFormat(Qt::PlainText);
+	m_publish->hide();
+	lay->addWidget(m_publish);
 
 	// Tabs: the day list, the week and the month
 	m_tabs = new QTabWidget;
@@ -206,6 +213,8 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	}
 	connect(m_clockCk, &ClockCheck::updated, this, &PlayoutDock::refreshClock);
 	refreshClock();
+	connect(m_status, &PublishStatus::changed, this, &PlayoutDock::refreshPublish);
+	refreshPublish();
 
 	m_clock.setInterval(1000);
 	connect(&m_clock, &QTimer::timeout, this, &PlayoutDock::refreshStates);
@@ -227,6 +236,37 @@ void PlayoutDock::setDay(const QDate &d)
 	m_week->setSelectedDay(d);
 	m_month->setSelectedDay(d);
 	rebuild();
+}
+
+// One block of plain text: for each destination "Name: schedule ... ; now airing ...". Errors are orange.
+void PlayoutDock::refreshPublish()
+{
+	QStringList lines;
+	bool bad = false;
+	for (const Destination &d : m_settings->destinations) {
+		if (!d.enabled)
+			continue;
+		const PublishStatus::Line l = m_status->line(d.id);
+		QStringList parts;
+		if (d.sendSchedule && !d.legacy)
+			parts << "Schedule: " + (l.schedule.isEmpty() ? QString("waiting") : l.schedule);
+		if (d.sendNowAiring)
+			parts << "Now airing: " + (l.now.isEmpty() ? QString("sends while streaming") : l.now);
+		if (parts.isEmpty())
+			continue;
+		bad = bad || (!l.scheduleOk && !l.schedule.isEmpty() && d.sendSchedule && !d.legacy) || (!l.nowOk && !l.now.isEmpty() && d.sendNowAiring);
+		lines << d.name + ": " + parts.join("   ");
+	}
+	if (m_settings->xmltvOn) {
+		const PublishStatus::Line x = m_status->line("xmltv");
+		lines << (x.schedule.isEmpty() ? QString("XMLTV file: waiting") : x.schedule);
+		bad = bad || (!x.scheduleOk && !x.schedule.isEmpty());
+	}
+	m_publish->setVisible(!lines.isEmpty());
+	m_publish->setText(lines.join(QChar(10)));
+	QPalette pal = m_publish->palette();
+	pal.setColor(QPalette::WindowText, bad ? QColor(230, 140, 40) : pal.color(QPalette::PlaceholderText));
+	m_publish->setPalette(pal);
 }
 
 void PlayoutDock::refreshClock()
@@ -572,6 +612,7 @@ void PlayoutDock::openSettings()
 	SettingsDialog dlg(*m_settings, this);
 	if (dlg.exec() == QDialog::Accepted) {
 		dlg.apply(*m_settings);
+		refreshPublish();
 		emit settingsChanged();
 	}
 }

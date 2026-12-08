@@ -22,6 +22,9 @@ struct Item {
 	QString scene; // Live: OBS scene name
 	QString title;
 	QString subtitle;
+	// When this item was created or last edited (UTC epoch ms), by the Rundown only. For a later two way sync:
+	// per programme the latest change wins. 0 only before the Rundown has seen the item.
+	qint64 updatedAtMs = 0;
 
 	// File items: play from inPointMs to outPointMs (0 = to the end of the file). fileLengthMs is the
 	// full length of the file as probed (0 = unknown). durationMs is the slot and defaults to the
@@ -93,6 +96,12 @@ struct CopyPreview {
 	int removeItems = 0; // items Replace would remove first
 };
 
+// A deletion kept for 30 days, so a later sync can tell "deleted here" from "never seen".
+struct Tombstone {
+	QString id;
+	qint64 deletedAtMs = 0;
+};
+
 class Rundown : public QObject {
 	Q_OBJECT
 public:
@@ -111,6 +120,10 @@ public:
 
 	// Queries
 	QList<Item> all() const { return m_items; }
+	QList<Tombstone> tombstones() const { return m_tombstones; }
+	static constexpr qint64 kTombstoneKeepMs = qint64(30) * 24 * 3600 * 1000;
+	// Tests only: make "now" for timestamps a fixed value (0 = the real clock).
+	void setNowForTests(qint64 ms) { m_testNow = ms; }
 	QList<Item> itemsOnDay(const QDate &day) const;
 	QList<Item> itemsInRange(qint64 fromMs, qint64 toMs) const; // items STARTING in [fromMs, toMs)
 	DaySummary summarize(const QDate &day, qint64 gapThresholdMs) const;
@@ -126,6 +139,9 @@ public:
 	// Edits (each emits changed with the days touched)
 	QString add(Item item); // assigns an id when empty, returns the id
 	bool update(const Item &item);
+	// The measured length of a file, learned on air. A measurement, not an edit: updatedAt stays as it was, so it
+	// can never win a later two way sync against what a person changed.
+	bool learnFileLength(const QString &id, qint64 lengthMs);
 	bool remove(const QString &id);
 	int clearDay(const QDate &day);
 	int chainFrom(const QString &id);
@@ -155,7 +171,8 @@ public:
 
 	// Persistence
 	QByteArray toJson() const;
-	bool fromJson(const QByteArray &data, QString *error = nullptr);
+	// defaultUpdatedMs: updatedAt given to items of a file that has none (v1 and v2 files): the file time. 0 = now.
+	bool fromJson(const QByteArray &data, QString *error = nullptr, qint64 defaultUpdatedMs = 0);
 	bool load(const QString &path, QString *error = nullptr);
 	bool save(const QString &path, QString *error = nullptr) const;
 
@@ -164,6 +181,9 @@ signals:
 
 private:
 	void sortItems();
+	qint64 stamp() const;
+	void bury(const QString &id); // remember a deletion
+	void purgeTombstones();
 	void emitDays(const QSet<QDate> &days);
 	int indexOf(const QString &id) const;
 	QDateTime naive(const QDate &d, const QTime &t) const;
@@ -178,4 +198,6 @@ private:
 
 	QTimeZone m_zone;
 	QList<Item> m_items; // sorted by startMs
+	QList<Tombstone> m_tombstones;
+	qint64 m_testNow = 0;
 };

@@ -9,8 +9,8 @@ loads on OBS 32 and 33.
 
 ## Install
 
-Hand the streaming PC the one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December 2026/EVO TV Playout.zip`.
-Unzip, close OBS, double-click `EVO TV Playout Setup 0.1.0.exe`, follow the steps; `Install guide.html` explains every
+Hand the streaming PC the one zip, `release/EVO TV Playout 7 December 2026/Revision 2, 8 December 2026/EVO TV Playout.zip` (Revision 1 is v0.1.0).
+Unzip, close OBS, double-click `EVO TV Playout Setup 0.2.0.exe`, follow the steps; `Install guide.html` explains every
 screen, the first-run settings and troubleshooting. Setup checks OBS (and its version), that OBS is closed, the Microsoft
 Visual C++ runtime (installs it quietly when older than 14.50.35719) and Windows Media Foundation, installs the plugin
 for OBS 32 and 33 (or into a portable or custom OBS folder), keeps the schedule on upgrade and uninstall, and registers
@@ -86,6 +86,68 @@ to confirm the numbers ("writes N items on D days ... Replace removes R items ..
 
 A file longer than its slot is cut at the slot end. A file shorter than its slot is followed by the
 filler. If two items overlap, the later start wins at its start and both rows say "Overlaps".
+
+## Publishing the schedule to a website
+
+The plugin can send the schedule to any website that follows the open contract in `docs/PLAYOUT-API.md`
+(evotv.co is one of them), so the site's TV guide always matches what the plugin will air. It does not matter
+which platform you stream to: the stream itself is set in OBS; this only sends the guide.
+
+**Connect to evotv.co**
+
+1. In the EVO TV admin, under **Streams > Playout keys**, an authorised person creates a **playout key** for the channel (the key decides which
+   channel it may write; it is shown once).
+2. In the dock press **Settings**, under **Send to websites** press **Add**.
+3. Name: EVO TV. Website address: `https://evotv.co` (the address the EVO TV admin shows next to the key).
+   Paste the key into **Playout key**. The field is write only: after saving it shows only the last 4 characters.
+4. Press **Test connection**. It must say "Connected to <channel> as <key label>". If it shows a refusal, the
+   words are the website's own (for example the key was revoked).
+5. Leave **Send the schedule** and **Send what is on air now** ticked, choose **Days ahead to send** (14 by default,
+   62 at most) and press OK.
+
+**What is sent.** For every enabled destination: the schedule from today 00:00 (PC time) for the chosen number of days,
+as UTC times, replacing what the site holds for that window; and, while OBS is streaming, what is on air now
+(and "off air" when streaming stops). Each programme carries a title, a subtitle, `file` or `live`, a start, an end and
+an id and the time that programme was last changed (`updatedAt`); the request carries `generatedAt`, the moment the snapshot was
+taken (for a later two way sync: the latest change wins per programme). File paths, folders, OBS scene names and your Windows
+user name are never sent. Where two items overlap, what airs is what is sent (the later
+start wins, as on air), and an item with no length yet is left out.
+
+**When.** Five seconds after the last change to the schedule (a burst of edits is one send), when OBS has loaded, every
+10 minutes, and when you press OK in Settings. A failed send is tried again after 2, 5, 15, 60 and 120 seconds
+(a "slow down" answer waits as long as the site says); a refusal such as a revoked key is not repeated, because asking
+again changes nothing; the next change or the 10 minute timer tries afresh. A newer send replaces an older one that is
+still waiting. Removing or switching off a destination in Settings cancels any retry waiting for it at once. Each
+destination is independent: one that fails or hangs never holds up the others.
+
+**What you see.** The dock shows one line per destination, for example
+`EVO TV: Schedule: Last sent 10:42, OK   Now airing: Last sent 10:42, OK`, or in orange the plain reason it could not
+send. The key never appears in the dock, the OBS log or any file except encrypted (Windows DPAPI, this Windows user).
+
+**Addresses.** https only (the legacy destination too); `http://localhost` and `http://127.0.0.1` are allowed for testing. Redirects are not followed,
+so a key is never carried to another address.
+
+**Other websites.** Give the site's developer `docs/PLAYOUT-API.md`; once it implements `POST /api/playout/v1/schedule`,
+`POST /api/playout/v1/now-airing` and `GET /api/playout/v1/whoami`, add it as another destination. You can have several.
+
+**Settings from the first version.** A v0.1.0 settings file (EVO TV address, stream id, secret) is converted on the first start
+into one destination named "legacy EVO TV (now airing only)". It keeps calling the old endpoint
+`/api/internal/now-airing` with the old body, exactly as before, and does not send the schedule. The old file is kept as
+`settings.json.v0.1.0.bak`. To send the schedule too, add a new destination with a playout key and remove the legacy one.
+
+**Groundwork for two way sync (not built yet).** Every schedule item remembers when it was created or last edited
+(`updatedAt`; a copy is a new item with a new id and time; a file length measured on air is not an edit). Deleted items
+are kept as tombstones (id and time) for 30 days in `rundown.json` (version 3; version 1 and 2 files still load and give
+their items the time of the file). Nothing is sent from the tombstones yet.
+
+## XMLTV file
+
+Tick **Also save the schedule as an XMLTV file**, choose a folder and a channel name. The file
+`<channel>.playout.xml` (for example `evo-tv.playout.xml`) is written on the same triggers as the publishing, through a
+temporary file and a rename, so a program reading it never sees half a file. Standard XMLTV: one `<channel>`, one
+`<programme start stop channel>` per programme with `<title>` and `<sub-title>`, times like `20261208190000 +0100`
+(the PC's time zone offset at that moment). Any program that reads XMLTV (Kodi, Jellyfin, Plex, Emby, TV guide
+websites) can use it. It needs no website and no key.
 
 ## Calendar
 
@@ -163,15 +225,14 @@ Two settings (Settings dialog, "Recovery"):
 
 - Filler video: loops in gaps and after a short file.
 - Filler title: what EVO TV shows while the filler plays (default "EVO TV").
-- EVO TV address (default https://api.evotv.co), Stream id, Playout secret. The secret is stored
-  encrypted with Windows DPAPI for this Windows user and never as plain text. Reporting happens only
-  while OBS is streaming. A failed report retries after 2, 5 and 15 seconds, newest wins.
+- Send to websites: a list of destinations (Add, Edit, Remove). See "Publishing the schedule to a website" below.
+- Also save the schedule as an XMLTV file: a folder, a channel name and how many days ahead. See "XMLTV file".
 
 A rundown file that cannot be read is never overwritten: it is renamed `rundown.json.corrupt-<time>`,
 the last good copy (`rundown.json.bak`) is loaded instead, and a message in the dock says what
 happened. If the file cannot even be renamed, saving is switched off until OBS restarts.
 
-If you edit the title or length of what is on air, EVO TV is told again at once (while streaming).
+If you edit the title or length of what is on air, every destination is told again at once (while streaming).
 
 Files live in `%APPDATA%\obs-studio\plugin_config\evotv-playout\`: `rundown.json` (kept with a
 `rundown.json.bak`) and `settings.json`. Items that ended more than 60 days ago are dropped on start.
@@ -179,14 +240,15 @@ Files live in `%APPDATA%\obs-studio\plugin_config\evotv-playout\`: `rundown.json
 ## Log lines
 
 `[evotv-playout] take item=... reason=boundary scheduled=... actual=... late=...ms`, `take filler ...`,
-`live switch`, `live return`, `resume item=... diff=...`, `now-airing status=...`, `streaming started at <ms>`,
+`live switch`, `live return`, `resume item=... diff=...`, `now-airing destination=... status=...`, `publish schedule destination=... status=...`, `xmltv written programmes=...`, `settings from v0.1.0 migrated`, `streaming started at <ms>`,
 `streaming stopped at <ms>`, `clock check offset=... ms`, `wrote startup shortcut ...`,
 `studio mode: moved the preview off the playout scene ...`.
 
 ## Build and test
 
 CMake is not on PATH here; use the one in Visual Studio Build Tools. Tests: `ctest` or
-`node tools/check.mjs unit`. Live proof on a portable OBS: `node tools/make-test-clips.mjs`,
+`node tools/check.mjs unit publish`. Several destinations at once, a failing one, a removal while a retry waits and the exit
+time: `node tools/publish-multi-test.mjs run` (remove "Site B" in Settings by hand, then `removed` and `stop`), then `node tools/check.mjs publish-multi`. Live proof on a portable OBS: `node tools/make-test-clips.mjs`,
 `node tools/prepare-live-test.mjs`, `node tools/live-test.mjs main`, then `node tools/check.mjs takes black live resume nowairing`.
 Newer proofs: `node tools/recovery-test.mjs stop` and `crash` (then `check.mjs recovery-stop recovery-crash`),
 `node tools/small-tests.mjs clock` and `startup` (then `check.mjs clock startup`), `node tools/studio-test.mjs`
@@ -219,3 +281,14 @@ script and the operator part of this guide never use or ask for it, and an opera
 - "Open OBS when Windows starts" was proven by writing the shortcut to a temp folder and reading it
   back (and by a dry run); the real Startup folder was never written on the test PC.
 - Drag and drop from Explorer was not driven by the test harness (needs a real Explorer window).
+
+Publishing proofs (G35 to G39): `node tools/mock-site.mjs` is a local stand-in for a website that follows the contract
+(it never talks to anything but the loopback address). `node tools/publish-test.mjs legacy` (v0.1.0 settings file) and
+`node tools/publish-test.mjs new` (a destination with a key plus the XMLTV file; edit the schedule in the dock, run
+`revoke`, `unrevoke`, then `stop`) fill `_test`, then `node tools/check.mjs publish contract publish-legacy publish-live xmltv`.
+
+Publishing limits: the window starts at today 00:00 PC time and the contract wants every programme to START inside it, so an
+item that started yesterday evening and runs past midnight is not in today's list (its tail is not sent). The XMLTV file has
+no DOCTYPE line (a program that validates against `xmltv.dtd` must be given the DTD itself); it is well formed and uses only
+the DTD's elements. The "off air" message at the end of a stream is best effort: at OBS exit the plugin waits at most 1 s
+for it. Only the schedule and now airing are sent; nothing is read back from a website (one way).

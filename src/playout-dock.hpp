@@ -9,6 +9,7 @@
 #include <QTabWidget>
 
 #include "rundown.hpp"
+#include "publisher.hpp"
 
 struct Settings;
 class PlayoutEngine;
@@ -31,7 +32,7 @@ protected:
 class PlayoutDock : public QWidget {
 	Q_OBJECT
 public:
-	PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, QWidget *parent = nullptr);
+	PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, QWidget *parent = nullptr);
 	void openSettings();
 	QTabWidget *tabs() const { return m_tabs; }
 	CalendarView *weekView() const { return m_week; }
@@ -54,6 +55,7 @@ private slots:
 	void copyWeek();
 	void copyMonth();
 	void refreshClock();
+	void refreshPublish();
 	void clearDay();
 
 private:
@@ -68,7 +70,8 @@ private:
 	PlayoutEngine *m_engine;
 	QDate m_day;
 	DropTable *m_table;
-	QLabel *m_onAir, *m_next, *m_zone, *m_hint, *m_clockWarn;
+	QLabel *m_onAir, *m_next, *m_zone, *m_hint, *m_clockWarn, *m_publish;
+	PublishStatus *m_status;
 	ClockCheck *m_clockCk;
 	QTabWidget *m_tabs;
 	CalendarView *m_week, *m_month;

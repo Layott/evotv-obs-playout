@@ -5,8 +5,10 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QTemporaryDir>
 #include <cstdio>
+#include <cstdlib>
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond)                                                                      \
@@ -232,7 +234,7 @@ static void testInOut()
 	CHECK(r.all().size() == 1);
 	CHECK(r.all()[0].inPointMs == 0 && r.all()[0].outPointMs == 0 && r.all()[0].fileLengthMs == 0);
 	CHECK(r.all()[0].durationMs == 60000);
-	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\",\"version\":3,\"items\":[]}", &err));
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\",\"version\":4,\"items\":[]}", &err));
 	CHECK(r.all().size() == 1);
 
 	// Version 2 round trip.
@@ -247,7 +249,7 @@ static void testInOut()
 	it.path = "y.mp4";
 	r2.add(it);
 	const QByteArray j = r2.toJson();
-	CHECK(j.contains("\"version\": 2"));
+	CHECK(j.contains("\"version\": 3"));
 	Rundown r3(QTimeZone::utc());
 	CHECK(r3.fromJson(j, &err));
 	const Item b = r3.all()[0];
@@ -547,6 +549,174 @@ static void testScale()
 	CHECK(pv.writeItems > 0);
 }
 
+static const qint64 DAY = 24 * H;
+
+static const Item *byId(const QList<Item> &l, const QString &id)
+{
+	for (const Item &i : l)
+		if (i.id == id)
+			return &i;
+	return nullptr;
+}
+
+// Phase 2 groundwork: updatedAt per item, tombstones for 30 days, version 3 file, older files default to the file time.
+static void testSync()
+{
+	std::printf("-- sync groundwork\n");
+	const qint64 T0 = QDateTime(QDate(2026, 12, 8), QTime(10, 0), QTimeZone::utc()).toMSecsSinceEpoch();
+	Rundown r(QTimeZone::utc());
+	r.setNowForTests(T0);
+	const QDate d(2026, 12, 9);
+	Item a = mk(r, d, "08:00", 60, "A");
+	a.id = "id-a";
+	Item b = mk(r, d, "09:00", 30, "B");
+	b.id = "id-b";
+	Item c = mk(r, d, "10:00", 30, "C");
+	c.id = "id-c";
+	a.updatedAtMs = 12345; // whatever the caller sets, the Rundown stamps it
+	r.add(a);
+	r.add(b);
+	r.add(c);
+	CHECK(byId(r.all(), "id-a")->updatedAtMs == T0 && byId(r.all(), "id-b")->updatedAtMs == T0);
+
+	// an edit stamps the edited item only
+	r.setNowForTests(T0 + 5 * MIN);
+	Item e = *byId(r.all(), "id-b");
+	e.title = "B edited";
+	CHECK(r.update(e));
+	CHECK(byId(r.all(), "id-b")->updatedAtMs == T0 + 5 * MIN);
+	CHECK(byId(r.all(), "id-a")->updatedAtMs == T0 && byId(r.all(), "id-c")->updatedAtMs == T0);
+
+	// a measured file length is not an edit
+	r.setNowForTests(T0 + 6 * MIN);
+	CHECK(r.learnFileLength("id-a", 3600000));
+	CHECK(byId(r.all(), "id-a")->fileLengthMs == 3600000 && byId(r.all(), "id-a")->updatedAtMs == T0);
+
+	// chain moves only what moves
+	r.setNowForTests(T0 + 7 * MIN);
+	Item gap = *byId(r.all(), "id-c");
+	gap.startMs += 30 * MIN; // C now starts at 10:30 after a 30 min gap; chain from B pulls it back to 09:30
+	r.setNowForTests(T0 + 7 * MIN);
+	r.update(gap);
+	r.setNowForTests(T0 + 8 * MIN);
+	CHECK(r.chainFrom("id-b") == 1);
+	CHECK(byId(r.all(), "id-c")->updatedAtMs == T0 + 8 * MIN && byId(r.all(), "id-b")->updatedAtMs == T0 + 5 * MIN);
+
+	// copies are new items: new ids, new times, the originals untouched
+	r.setNowForTests(T0 + 9 * MIN);
+	const QList<Item> before = r.all();
+	CHECK(r.copyDay(d, {d.addDays(1)}, Rundown::CopyMode::Add) == 3);
+	CHECK(r.all().size() == 6);
+	int fresh = 0;
+	for (const Item &i : r.all()) {
+		if (byId(before, i.id)) {
+			CHECK(i.updatedAtMs == byId(before, i.id)->updatedAtMs);
+		} else {
+			++fresh;
+			CHECK(i.updatedAtMs == T0 + 9 * MIN);
+			CHECK(i.id != "id-a" && i.id != "id-b" && i.id != "id-c");
+		}
+	}
+	CHECK(fresh == 3);
+	// a preview writes nothing, buries nothing
+	CopyPreview pv;
+	r.copyDay(d, {d.addDays(2)}, Rundown::CopyMode::Replace, &pv);
+	CHECK(r.all().size() == 6 && r.tombstones().isEmpty());
+
+	// deletions leave tombstones (id and time), by every route
+	r.setNowForTests(T0 + 10 * MIN);
+	CHECK(r.remove("id-b"));
+	CHECK(r.tombstones().size() == 1 && r.tombstones()[0].id == "id-b" && r.tombstones()[0].deletedAtMs == T0 + 10 * MIN);
+	r.setNowForTests(T0 + 11 * MIN);
+	CHECK(r.clearDay(d) == 2); // A and C
+	CHECK(r.tombstones().size() == 3);
+	r.setNowForTests(T0 + 12 * MIN);
+	CHECK(r.copyDay(d.addDays(1), {d.addDays(2)}, Rundown::CopyMode::Add) == 3);
+	CHECK(r.copyDay(d.addDays(2), {d.addDays(1)}, Rundown::CopyMode::Replace) == 3); // Replace buries the 3 it removes
+	CHECK(r.tombstones().size() == 6);
+	// an id that comes back is no longer a tombstone
+	Item back = mk(r, d, "08:00", 60, "A again");
+	back.id = "id-a";
+	r.add(back);
+	CHECK(r.tombstones().size() == 5);
+	for (const Tombstone &t : r.tombstones())
+		CHECK(t.id != "id-a");
+
+	// ageing out old items is housekeeping, not a deletion
+	const int tombsBefore = r.tombstones().size();
+	CHECK(r.prune(r.toMs(d, QTime(0, 0)) + DAY * 400) > 0);
+	CHECK(r.tombstones().size() <= tombsBefore);
+
+	// a tombstone lives 30 days: still there at 29 days 23 h, gone after 30 days
+	Rundown t(QTimeZone::utc());
+	t.setNowForTests(T0);
+	Item x = mk(t, d, "08:00", 10, "X");
+	x.id = "x1";
+	t.add(x);
+	t.remove("x1");
+	CHECK(t.tombstones().size() == 1);
+	t.setNowForTests(T0 + 30 * DAY - H);
+	Item y = mk(t, d, "09:00", 10, "Y");
+	y.id = "y1";
+	t.add(y);
+	CHECK(t.tombstones().size() == 1);
+	t.setNowForTests(T0 + 30 * DAY + MIN);
+	Item z = mk(t, d, "10:00", 10, "Z");
+	z.id = "z1";
+	t.add(z);
+	CHECK(t.tombstones().isEmpty());
+
+	// version 3 round trip keeps updatedAt and the tombstones
+	Rundown u(QTimeZone::utc());
+	u.setNowForTests(T0);
+	Item p = mk(u, d, "08:00", 10, "P");
+	p.id = "p1";
+	u.add(p);
+	Item q = mk(u, d, "09:00", 10, "Q");
+	q.id = "q1";
+	u.add(q);
+	u.setNowForTests(T0 + 2 * H);
+	u.remove("q1");
+	const QByteArray j = u.toJson();
+	CHECK(j.contains("\"version\": 3") && j.contains("\"updatedAt\"") && j.contains("\"tombstones\"") && j.contains("\"deletedAt\""));
+	Rundown v(QTimeZone::utc());
+	v.setNowForTests(T0 + 40 * DAY); // far later: the loaded values must not be re-stamped
+	QString err;
+	CHECK(v.fromJson(j, &err));
+	CHECK(v.all().size() == 1 && v.all()[0].updatedAtMs == T0);
+	CHECK(v.tombstones().size() == 0); // 40 days after the deletion it is already purged on load
+	Rundown v2(QTimeZone::utc());
+	v2.setNowForTests(T0 + 3 * H);
+	CHECK(v2.fromJson(j, &err));
+	CHECK(v2.tombstones().size() == 1 && v2.tombstones()[0].id == "q1" && v2.tombstones()[0].deletedAtMs == T0 + 2 * H);
+
+	// version 1 and 2 files carry no updatedAt: they get the file time, never "now" and never zero
+	const QByteArray v2file = "{\"format\":\"evotv-playout-rundown\",\"version\":2,\"items\":[{\"id\":\"old\","
+				  "\"start\":\"2026-12-08T10:00:00.000Z\",\"durationMs\":60000,\"kind\":\"file\","
+				  "\"path\":\"x.mp4\",\"scene\":\"\",\"title\":\"old\",\"subtitle\":\"\"}]}";
+	Rundown w(QTimeZone::utc());
+	w.setNowForTests(T0 + 50 * DAY);
+	CHECK(w.fromJson(v2file, &err, T0 - 3 * DAY));
+	CHECK(w.all()[0].updatedAtMs == T0 - 3 * DAY && w.tombstones().isEmpty());
+	QTemporaryDir dir;
+	CHECK(dir.isValid());
+	const QString path = dir.filePath("rundown.json");
+	{
+		QFile f(path);
+		CHECK(f.open(QIODevice::WriteOnly));
+		f.write(v2file);
+		f.close();
+		QFile g(path);
+		CHECK(g.open(QIODevice::ReadWrite));
+		CHECK(g.setFileTime(QDateTime::fromMSecsSinceEpoch(T0 - 2 * DAY, QTimeZone::utc()), QFileDevice::FileModificationTime));
+	}
+	Rundown fl(QTimeZone::utc());
+	CHECK(fl.load(path, &err));
+	CHECK(std::llabs(fl.all()[0].updatedAtMs - (T0 - 2 * DAY)) < 2000);
+	// a file from a newer plugin is refused
+	CHECK(!fl.fromJson("{\"format\":\"evotv-playout-rundown\",\"version\":4,\"items\":[]}", &err));
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -561,6 +731,7 @@ int main(int argc, char **argv)
 	testPlanning(QTimeZone("America/New_York"), "America/New_York");
 	testPlanningDst();
 	testScale();
+	testSync();
 	std::printf("OK unit %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

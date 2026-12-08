@@ -11,6 +11,10 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QUuid>
+#include <QUrl>
+#include <algorithm>
 #include <cstdlib>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -18,6 +22,8 @@
 #include <obs-module.h>
 
 #include "playout-engine.hpp"
+#include "playout-http.hpp"
+#include "publish-core.hpp"
 
 static const char *kMediaFilter =
 	"Video files (*.mp4 *.mov *.mkv *.m4v *.avi *.wmv *.flv *.ts *.webm *.mpg *.mpeg);;All files (*.*)";
@@ -899,12 +905,165 @@ QString monthCopyReport(const CopyReport &rep, int months)
 	return s;
 }
 
+// -------------------------------------------------------------------------------------- destinations
+
+static void grey(QLabel *l)
+{
+	QPalette pal = l->palette();
+	pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+	l->setPalette(pal);
+}
+
+DestinationDialog::DestinationDialog(const Destination &d, QWidget *parent) : QDialog(parent), m_dest(d)
+{
+	setWindowTitle(d.name.isEmpty() ? "Add a destination" : "Edit destination");
+	setMinimumWidth(520);
+	m_net = new QNetworkAccessManager(this);
+	m_name = new QLineEdit(d.name);
+	m_name->setPlaceholderText("For example EVO TV");
+	m_url = new QLineEdit(d.baseUrl);
+	m_url->setPlaceholderText("https://example.com");
+	m_key = new QLineEdit;
+	m_key->setEchoMode(QLineEdit::Password);
+	m_key->setPlaceholderText(d.keyEnc.isEmpty() ? "Paste the playout key from the website"
+						     : (d.keyLast4.isEmpty() ? QString("Saved. Type a new key to replace it.")
+									     : "Saved, ends in " + d.keyLast4 + ". Type a new key to replace it."));
+	m_stream = new QLineEdit(d.legacyStreamId);
+	m_enabled = new QCheckBox("Send to this destination");
+	m_enabled->setChecked(d.enabled);
+	m_schedule = new QCheckBox("Send the schedule");
+	m_schedule->setChecked(d.sendSchedule && !d.legacy);
+	m_now = new QCheckBox("Send what is on air now (only while OBS is streaming)");
+	m_now->setChecked(d.sendNowAiring);
+	m_days = new QSpinBox;
+	m_days->setRange(1, Destination::kMaxDays);
+	m_days->setValue(d.daysAhead);
+	m_days->setSuffix(" days");
+	m_result = new QLabel;
+	m_result->setWordWrap(true);
+	m_result->setTextFormat(Qt::PlainText);
+	m_test = new QPushButton("Test connection");
+	connect(m_test, &QPushButton::clicked, this, &DestinationDialog::testConnection);
+
+	auto *form = new QFormLayout;
+	form->addRow("Name", m_name);
+	form->addRow("Website address", m_url);
+	form->addRow("Playout key", m_key);
+	if (d.legacy)
+		form->addRow("Stream id", m_stream);
+	form->addRow("", m_enabled);
+	form->addRow("", m_schedule);
+	form->addRow("Days ahead to send", m_days);
+	form->addRow("", m_now);
+	auto *testRow = new QHBoxLayout;
+	testRow->addWidget(m_test);
+	testRow->addWidget(m_result, 1);
+	form->addRow("", testRow);
+	if (d.legacy) {
+		m_schedule->setEnabled(false);
+		m_days->setEnabled(false);
+		m_test->setEnabled(false);
+		auto *note = new QLabel("This is the connection from the first version of the plugin. It only tells EVO TV what is on air, "
+					"the way it always did. To send the schedule too, add a new destination with a playout key.");
+		note->setWordWrap(true);
+		grey(note);
+		form->addRow("", note);
+	}
+	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	connect(bb, &QDialogButtonBox::accepted, this, &DestinationDialog::accept);
+	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	auto *lay = new QVBoxLayout(this);
+	lay->addLayout(form);
+	lay->addWidget(bb);
+}
+
+void DestinationDialog::testConnection()
+{
+	QString why;
+	if (!Publish::baseUrlAllowed(m_url->text(), &why)) {
+		m_result->setText(why);
+		return;
+	}
+	const QString key = m_key->text().trimmed().isEmpty() ? m_dest.key() : m_key->text().trimmed();
+	if (key.isEmpty()) {
+		m_result->setText("Paste the playout key first.");
+		return;
+	}
+	const quint64 gen = ++m_testGen;
+	m_result->setText("Testing...");
+	m_test->setEnabled(false);
+	PlayoutHttp::send(*m_net, this, "GET", Publish::endpoint(m_url->text(), "/api/playout/v1/whoami"), key, {},
+			  [this, gen](const HttpResult &r) {
+				  if (gen != m_testGen)
+					  return;
+				  m_test->setEnabled(true);
+				  const Publish::Envelope env = Publish::parseEnvelope(r.status, r.body);
+				  if (env.ok)
+					  m_result->setText(Publish::whoamiText(env));
+				  else
+					  m_result->setText(Publish::failureText(r.status, r.networkError, r.networkMessage, env));
+			  },
+			  10000);
+}
+
+void DestinationDialog::accept()
+{
+	const QString url = m_url->text().trimmed();
+	if (!m_dest.legacy) {
+		QString why;
+		if (!Publish::baseUrlAllowed(url, &why)) {
+			QMessageBox::warning(this, "EVO TV Playout", why);
+			return;
+		}
+		if (m_key->text().trimmed().isEmpty() && m_dest.keyEnc.isEmpty()) {
+			QMessageBox::warning(this, "EVO TV Playout", "Paste the playout key from the website. It is kept encrypted on this PC.");
+			return;
+		}
+	}
+	QString name = m_name->text().trimmed();
+	if (name.isEmpty())
+		name = QUrl(url).host();
+	if (name.isEmpty())
+		name = "Destination";
+	m_dest.name = name;
+	m_dest.baseUrl = url;
+	if (!m_key->text().trimmed().isEmpty())
+		m_dest.setKey(m_key->text());
+	if (m_dest.legacy)
+		m_dest.legacyStreamId = m_stream->text().trimmed();
+	m_dest.enabled = m_enabled->isChecked();
+	m_dest.sendSchedule = m_dest.legacy ? false : m_schedule->isChecked();
+	m_dest.sendNowAiring = m_now->isChecked();
+	m_dest.daysAhead = m_days->value();
+	if (m_dest.id.isEmpty())
+		m_dest.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	QDialog::accept();
+}
+
 // -------------------------------------------------------------------------------------- settings
 
-SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent)
+static QString destLine(const Destination &d)
+{
+	QStringList what;
+	if (d.sendSchedule && !d.legacy)
+		what << QString("schedule %1 days").arg(d.daysAhead);
+	if (d.sendNowAiring)
+		what << "now airing";
+	QString s = d.name + "   " + d.baseUrl;
+	if (d.legacy)
+		s += "   (from the first version, now airing only)";
+	else if (!d.keyLast4.isEmpty())
+		s += "   key ends in " + d.keyLast4;
+	s += "   " + (what.isEmpty() ? QString("sends nothing") : what.join(", "));
+	if (!d.enabled)
+		s += "   OFF";
+	return s;
+}
+
+SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent), m_dests(s.destinations)
 {
 	setWindowTitle("EVO TV Playout settings");
-	setMinimumWidth(520);
+	setMinimumWidth(620);
 	m_filler = new QLineEdit(s.fillerPath);
 	auto *browse = new QPushButton("Browse");
 	connect(browse, &QPushButton::clicked, this, &SettingsDialog::browse);
@@ -914,22 +1073,63 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent)
 	fl->addWidget(m_filler, 1);
 	fl->addWidget(browse);
 	m_fillerTitle = new QLineEdit(s.fillerTitle);
-	m_api = new QLineEdit(s.apiBase);
-	m_stream = new QLineEdit(s.streamId);
-	m_secret = new QLineEdit;
-	m_secret->setEchoMode(QLineEdit::Password);
-	m_hadSecret = !s.secretEnc.isEmpty();
-	m_secret->setPlaceholderText(m_hadSecret ? "Saved. Type a new one to replace it." : "Paste the playout secret");
-	m_report = new QCheckBox("Tell EVO TV what is on air (only while OBS is streaming)");
-	m_report->setChecked(s.report);
 
 	auto *form = new QFormLayout;
 	form->addRow("Filler video (loops in gaps)", fw);
 	form->addRow("Filler title", m_fillerTitle);
-	form->addRow("EVO TV address", m_api);
-	form->addRow("Stream id", m_stream);
-	form->addRow("Playout secret", m_secret);
-	form->addRow("", m_report);
+
+	// Destinations
+	m_destList = new QListWidget;
+	m_destList->setMinimumHeight(90);
+	m_destList->setWordWrap(true);
+	m_destList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	auto *add = new QPushButton("Add");
+	auto *edit = new QPushButton("Edit");
+	auto *rem = new QPushButton("Remove");
+	connect(add, &QPushButton::clicked, this, &SettingsDialog::addDest);
+	connect(edit, &QPushButton::clicked, this, &SettingsDialog::editDest);
+	connect(rem, &QPushButton::clicked, this, &SettingsDialog::removeDest);
+	connect(m_destList, &QListWidget::itemDoubleClicked, this, [this]() { editDest(); });
+	auto *db = new QVBoxLayout;
+	db->addWidget(add);
+	db->addWidget(edit);
+	db->addWidget(rem);
+	db->addStretch(1);
+	auto *dw = new QWidget;
+	auto *dl = new QHBoxLayout(dw);
+	dl->setContentsMargins(0, 0, 0, 0);
+	dl->addWidget(m_destList, 1);
+	dl->addLayout(db);
+	auto *destHelp = new QLabel("Websites that get the schedule and what is on air. Any website that follows the open playout "
+				    "contract works (docs/PLAYOUT-API.md). For evotv.co: create a playout key in the EVO TV admin, "
+				    "paste it here and press Test connection.");
+	destHelp->setWordWrap(true);
+	grey(destHelp);
+	form->addRow("Send to websites", dw);
+	form->addRow("", destHelp);
+	fillDests();
+
+	// XMLTV
+	m_xmlOn = new QCheckBox("Also save the schedule as an XMLTV file");
+	m_xmlOn->setChecked(s.xmltvOn);
+	m_xmlFolder = new QLineEdit(s.xmltvFolder);
+	auto *xb = new QPushButton("Browse");
+	connect(xb, &QPushButton::clicked, this, &SettingsDialog::browseXmltv);
+	auto *xw = new QWidget;
+	auto *xl = new QHBoxLayout(xw);
+	xl->setContentsMargins(0, 0, 0, 0);
+	xl->addWidget(m_xmlFolder, 1);
+	xl->addWidget(xb);
+	m_xmlChannel = new QLineEdit(s.xmltvChannel);
+	m_xmlDays = new QSpinBox;
+	m_xmlDays->setRange(1, Destination::kMaxDays);
+	m_xmlDays->setValue(s.xmltvDays);
+	m_xmlDays->setSuffix(" days");
+	form->addRow("XMLTV", m_xmlOn);
+	form->addRow("XMLTV folder", xw);
+	form->addRow("XMLTV channel name", m_xmlChannel);
+	form->addRow("XMLTV days ahead", m_xmlDays);
+
 	m_restart = new QCheckBox("Start streaming again after a crash or power cut");
 	m_restart->setChecked(s.restartAfterCrash);
 	m_startup = new QCheckBox("Open OBS when Windows starts");
@@ -940,11 +1140,7 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent)
 				   "(no admin rights); unticking the box removes it. It opens OBS with --disable-shutdown-check (no "
 				   "safe mode question after a crash) and, while automation is on, --startstreaming.");
 	recHelp->setWordWrap(true);
-	{
-		QPalette pal = recHelp->palette();
-		pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
-		recHelp->setPalette(pal);
-	}
+	grey(recHelp);
 	form->addRow("Recovery", m_restart);
 	form->addRow("", m_startup);
 	form->addRow("", recHelp);
@@ -956,6 +1152,50 @@ SettingsDialog::SettingsDialog(Settings &s, QWidget *parent) : QDialog(parent)
 	lay->addWidget(bb);
 }
 
+void SettingsDialog::fillDests()
+{
+	const int row = m_destList->currentRow();
+	m_destList->clear();
+	for (const Destination &d : m_dests)
+		m_destList->addItem(destLine(d));
+	if (!m_dests.isEmpty())
+		m_destList->setCurrentRow(std::clamp(row, 0, int(m_dests.size()) - 1));
+}
+
+void SettingsDialog::addDest()
+{
+	Destination d;
+	DestinationDialog dlg(d, this);
+	if (dlg.exec() == QDialog::Accepted) {
+		m_dests << dlg.result();
+		fillDests();
+		m_destList->setCurrentRow(int(m_dests.size()) - 1);
+	}
+}
+
+void SettingsDialog::editDest()
+{
+	const int i = m_destList->currentRow();
+	if (i < 0 || i >= m_dests.size())
+		return;
+	DestinationDialog dlg(m_dests[i], this);
+	if (dlg.exec() == QDialog::Accepted) {
+		m_dests[i] = dlg.result();
+		fillDests();
+	}
+}
+
+void SettingsDialog::removeDest()
+{
+	const int i = m_destList->currentRow();
+	if (i < 0 || i >= m_dests.size())
+		return;
+	if (QMessageBox::question(this, "EVO TV Playout", "Remove \"" + m_dests[i].name + "\"? Its key is deleted from this PC.") != QMessageBox::Yes)
+		return;
+	m_dests.removeAt(i);
+	fillDests();
+}
+
 void SettingsDialog::browse()
 {
 	const QString f = QFileDialog::getOpenFileName(this, "Choose the filler video", QString(), kMediaFilter);
@@ -963,15 +1203,22 @@ void SettingsDialog::browse()
 		m_filler->setText(f);
 }
 
+void SettingsDialog::browseXmltv()
+{
+	const QString f = QFileDialog::getExistingDirectory(this, "Choose the folder for the XMLTV file", m_xmlFolder->text());
+	if (!f.isEmpty())
+		m_xmlFolder->setText(f);
+}
+
 void SettingsDialog::apply(Settings &s) const
 {
 	s.fillerPath = m_filler->text().trimmed();
 	s.fillerTitle = m_fillerTitle->text().trimmed();
-	s.apiBase = m_api->text().trimmed();
-	s.streamId = m_stream->text().trimmed();
-	if (!m_secret->text().isEmpty())
-		s.setSecret(m_secret->text().trimmed());
-	s.report = m_report->isChecked();
+	s.destinations = m_dests;
+	s.xmltvOn = m_xmlOn->isChecked();
+	s.xmltvFolder = m_xmlFolder->text().trimmed();
+	s.xmltvChannel = m_xmlChannel->text().trimmed().isEmpty() ? QString("EVO TV") : m_xmlChannel->text().trimmed();
+	s.xmltvDays = m_xmlDays->value();
 	s.restartAfterCrash = m_restart->isChecked();
 	s.startWithWindows = m_startup->isChecked();
 }
