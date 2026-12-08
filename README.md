@@ -9,8 +9,9 @@ loads on OBS 32 and 33.
 
 ## Install
 
-Hand the streaming PC the one zip, `release/EVO TV Playout 7 December 2026/Revision 2, 8 December 2026/EVO TV Playout.zip` (Revision 1 is v0.1.0).
-Unzip, close OBS, double-click `EVO TV Playout Setup 0.2.0.exe`, follow the steps; `Install guide.html` explains every
+Download the one zip from the latest release: https://github.com/Layott/evotv-obs-playout/releases/latest/download/EVO.TV.Playout.zip
+(no sign in needed; the same zip is in `release/EVO TV Playout 7 December 2026/`, newest revision). Unzip, close OBS,
+double-click `EVO TV Playout Setup <version>.exe`, follow the steps; `Install guide.html` explains every
 screen, the first-run settings and troubleshooting. Setup checks OBS (and its version), that OBS is closed, the Microsoft
 Visual C++ runtime (installs it quietly when older than 14.50.35719) and Windows Media Foundation, installs the plugin
 for OBS 32 and 33 (or into a portable or custom OBS folder), keeps the schedule on upgrade and uninstall, and registers
@@ -188,6 +189,44 @@ programme further ahead than **Days ahead**, it leaves this schedule until the c
 **Proven** (8 December 2026): against the evotv.co server code itself running on this PC, and against the contract
 mock: see `GATES.md` G43 to G48. Not proven yet: the office PC with the real library, a real evotv.co key (production
 was never written to in tests), more than a few hundred files.
+
+## Updates: the Install update button (version 0.4.0)
+
+The plugin asks GitHub for its latest release (https://api.github.com/repos/Layott/evotv-obs-playout/releases/latest,
+read only, no key or account) 15 seconds after OBS has loaded and then every 24 hours. When that release is newer than
+the plugin, the dock shows **Update x.y.z available** and an **Install update** button. Nothing is downloaded or
+installed until someone presses it; there is no automatic update.
+
+Pressing Install update:
+
+1. While OBS is streaming or recording it refuses ("Stop streaming first"): installing closes OBS, which would end the
+   stream. Press it again when the channel can go off air for about a minute.
+2. Downloads `EVO.TV.Playout.zip` from the release (GitHub sends it from its file host; every redirect must be https)
+   into `%TEMP%\evotv-playout-update\<version>`, and checks its SHA-256 against the digest GitHub publishes for that
+   file. A file that does not match, or is bigger than GitHub says, is thrown away and the dock says why, in orange.
+3. Unpacks only the Setup from the zip (Windows' own `tar.exe`) and checks that its file version is the release's.
+4. Asks: OBS will close, the update installs and OBS opens again; schedule, settings and playout keys are kept. With the
+   standard install (made by Setup for all users) Windows asks for permission once.
+5. Copies `evotv-playout-updater.exe` (a small helper in the plugin's data folder, no runtime DLL needed) to the temp
+   folder, starts it, and closes OBS. The helper waits for OBS to exit (at most 10 minutes, otherwise it installs
+   nothing), runs the Setup silently for the same OBS (the standard install, or the OBS folder it lives in with
+   `/OBSDIR`, per user or for all users as it was installed), writes `update-result.txt` in the plugin's settings folder,
+   and opens OBS again with the arguments it had (never `--startstreaming`).
+6. At the next start the dock says **Updated to x.y.z**, or why the update did not install (Setup's exit code, and the
+   Setup log path in the OBS log).
+
+The schedule (`rundown.json`), settings and DPAPI encrypted keys live in the plugin's settings folder, which Setup never
+touches, so an update keeps them. The dock must be open to see the offer (`Docks > EVO TV Playout`). A copy put in place
+by hand somewhere Setup does not install refuses to update itself and says so. Log lines: `update checks: ...`,
+`update check N: ... available` or `up to date`, `update refused while streaming`, `update zip verified`, `update
+checksum mismatch`, `update helper started`, `update result: ...`; the helper writes `helper.log` and Setup `setup.log`
+next to the download.
+
+Proof: `node tools/check.mjs update-unit update-helper` (rules and helper), and `node tools/update-test.mjs` then
+`check.mjs update-e2e`: a copy of the portable OBS on this PC, a fake GitHub on 127.0.0.1 (the only feed the plugin
+accepts besides GitHub, through `EVOTV_UPDATE_FEED`, which must be a loopback address), the current version installed
+by its Setup and a throwaway next version offered. Not proven by a test: the UAC prompt of an all users install (needs a
+person to press Yes).
 
 ## XMLTV file
 

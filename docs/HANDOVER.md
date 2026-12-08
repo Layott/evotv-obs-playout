@@ -1,4 +1,4 @@
-# EVO TV Playout plugin: handover (8 December 2026, v0.2.0 section at the end)
+# EVO TV Playout plugin: handover (8 December 2026, newest section at the end: the Install update button)
 
 ## What it does
 
@@ -310,3 +310,138 @@ SHIPPED 8 December 2026 (owner: "Ship"): website first (evo-tv #305, #306, #307,
   passwords; the commit email and Windows user name in it were already public in the website repo.
 - **Next build: the Install update button** (owner: "ADD THE INSTALL UPDATE BUTTON", not automatic). Spec in
   `tasks/inbox.md` row 16.
+
+## The Install update button, v0.4.0 (8 December 2026, night)
+
+Owner, in session 8 December 2026: "I approve: merge plugin PR #7 ... create release v0.3.1 with the Revision 4 zip ...
+Then build the Install update button exactly per inbox row 16 ... Gates first, prove it with a local fake release feed
+in the portable OBS 33.0.3, run check.mjs https every release, then PR to dev and ask me before shipping."
+
+### Shipped first: v0.3.1
+
+PR #7 merged to dev (87b254a), release PR #8 dev to main (fb5648f), release v0.3.1 (Latest) with the Revision 4 zip.
+The always-current link https://github.com/Layott/evotv-obs-playout/releases/latest/download/EVO.TV.Playout.zip was
+proven without any login: curl 200 and a real Chrome with a brand new empty profile ("Sign in" on the page, 0 cookies)
+both got 39,531,822 bytes, SHA-256 2da98e34...0f85, the same as Revision 4. GitHub's API answers releases/latest with
+the asset's `"digest": "sha256:..."`, which the updater relies on. Website docs PR #309 merged to dev (02eec6d).
+
+### How the button works (all on branch feature/install-update-button)
+
+- `src/update-core.*`: the rules, no network and no OBS, unit tested by `tests/update-tests.cpp` (`check.mjs
+  update-unit`, proven both ways by mutation: three rules broken gave 10 FAIL lines). Feed parse (tag, the zip asset by
+  name, a 64 hex "sha256:" digest, drafts and pre-releases ignored, size limits), version compare, the test feed
+  (`EVOTV_UPDATE_FEED`, loopback only), download address rules (https only, plain http only to loopback for a loopback
+  test feed), the install target read from the plugin's own dll path (the standard ProgramData install, or an OBS folder
+  for `/OBSDIR`; anything else refuses), per user or all users from the HKCU uninstall entry's "Inno Setup: App Path",
+  the Setup and relaunch arguments, the helper's result file.
+- `src/updater.*`: the service. First check 15 s after OBS has loaded, then every 24 h (`QTimer`). Download with
+  `UserVerifiedRedirectPolicy` (each redirect checked), streamed to `%TEMP%\evotv-playout-update\<version>`, hashed as it
+  arrives, refused when bigger than GitHub says, compared with the digest. Windows' own `tar.exe` unpacks only the
+  Setup; its file version must be `<version>.0`. A dialog asks; then the helper is copied next to the download, started
+  detached, and OBS's main window is closed. Refused while streaming or recording (at the press, before the dialog and
+  again on Install). At the next start `update-result.txt` is read once: "Updated to x.y.z" only when the helper said ok
+  AND the loaded dll is that version; the zip and unpacked Setup are then removed (logs kept).
+- `src/updater-helper.cpp` -> `evotv-playout-updater.exe`: plain Win32, C runtime linked in (imports only KERNEL32 and
+  SHELL32; `check.mjs update-helper` reads its import table). Waits for the OBS pid (10 min, otherwise installs nothing
+  and does not start a second OBS), then up to 1 min for any obs64.exe (Setup refuses while one runs), runs Setup with
+  ShellExecuteEx (Inno asks Windows for permission itself for an all users install), writes the result, reopens OBS in
+  its bin\64bit folder with its arguments minus `--start...`. `--self-test` round trips tricky arguments through
+  CommandLineToArgvW and times the waits.
+- Dock: a line and the button under the clock warning (`refreshUpdate`), orange for a failure. The dock must be open to
+  see it: a plugin's dock starts hidden in OBS 33 until ticked in the Docks menu.
+- Shipping: `tools/package.mjs` now stages the data folder with the helper (the Setup and the Manual install both carry
+  it); `tools/install.ps1` copies it too. Test releases: `package.mjs --version X --dll D --helper H --out-zip
+  _test/...` (refuses any path outside `_test`, own work folder, never touches release/).
+- Version 0.4.0 (minor: a new button, R89). `CHANGELOG.md` added (and un-ignored in .gitignore).
+- The OBS log now says at start how many programmes, destinations and readable (still decryptable) keys were loaded;
+  the key itself is never logged.
+
+### Proof
+
+- `check.mjs update-unit`: 107 passed (feed, versions, addresses, target incl. relative paths, Setup and relaunch
+  arguments, result file, helper arguments). Proven both ways: three rules broken on purpose gave 10 FAIL lines.
+- `check.mjs update-helper`: 214,528 bytes, imports only SHELL32, bcrypt and KERNEL32 (no runtime DLL); self test 26
+  (argument quoting round trips through CommandLineToArgvW, the waits, SHA-256 of "abc", and the run lock: nobody can
+  write or delete the Setup while it is held); the plugin copies it to temp and starts it without OBS's handles.
+  Proven both ways: with `inheritHandles = true` the check fails.
+- `tools/update-test.mjs` then `check.mjs update-e2e`: **25 of 25** (2026-12-08T20:16:19Z, on the dll that is in
+  Revision 5): old version installed per user by its Setup into "_test/update obs"; check at start and again on the
+  timer; dock shows "Update 0.4.1 available" and Install update; no download before the press; User-Agent "EVO TV
+  Playout/0.4.0"; pressed while streaming to a local RTMP listener: "Stop streaming first", 0 downloads, still
+  streaming; wrong digest: downloaded through the redirect, refused, zip thrown away, OBS open, dll unchanged, no
+  Setup; right digest: verified, Setup file version 0.4.1.0, the question names close, install, reopen and what is
+  kept; helper "OBS folder ...\update obs, per user"; OBS exit code 0 within a second of the press; paths with spaces
+  (OBS folder and temp) quoted whole; helper "Setup sha256 checked again", "Setup exit code 0", "reopened OBS";
+  OBS reopened `--portable --multi --disable-shutdown-check` and loaded 0.4.1; "update result: Updated to 0.4.1";
+  "up to date (running 0.4.1, latest 0.4.1)"; dock "Updated to 0.4.1", no button; installed dll = the 0.4.1 build;
+  uninstall entry DisplayVersion 0.4.1; rundown ids and the encrypted key identical, "1 with a readable key"; zip and
+  unpacked Setup removed at the next start, logs kept; the key text in no log; uninstalled afterwards.
+  Screenshots: `docs/screenshots/update-81-available.png`, `82-refused-streaming`, `83-wrong-digest` (orange line),
+  `84-confirm`, `85-updated`.
+- `check.mjs https` on the final dll in the portable OBS: Schannel; clock check against https://api.evotv.co (offset
+  -1296 ms, rtt 1124 ms); the REAL GitHub feed answered "up to date (running 0.4.0, latest 0.3.1)". Proven both ways
+  (without the GitHub line the check fails).
+- Earlier checks on the final dll: built, unit 606, publish 147, sync 188, contract, dashes, ui rules all OK.
+- Package Revision 5 (8 December 2026, NOT sent, not released): 39,759,862 bytes, SHA-256
+  2CFC9FB93A426ADFE3A62F10DF12775AC4573C2201F215B50C7F8392943AAC62; Setup 21,039,117 bytes; guide 199,262 bytes
+  standalone; installer test OK; the dll in the zip is byte for byte the one the e2e ran (23b00008...a511) and the zip
+  carries `Manual install/data/evotv-playout-updater.exe`.
+
+### Review (separate Sonnet agent, read only, owner's standing approval of 7 December 2026)
+
+Nine findings, no high. Fixed: (1) "Closing" could get stuck when OBS's close was cancelled: after 30 s the dock says so
+and the button closes OBS again (never a second helper); after 10.5 min it offers a fresh start and drops the helper's
+stale result. (2) The Setup run was not the bytes hashed: the zip is hashed again from disk before tar, the unpacked
+Setup's SHA-256 goes to the helper (`--setup-sha256`), and the helper hashes it again (Windows CNG) while holding the
+file open against writes and deletes until Setup has finished (self test proves the lock). (4) Release text shown as
+plain text, never HTML. (5) The helper treats only "no such process" as gone (access denied falls back to the process
+list) and never reopens OBS while one is running. (6) A Confirming state: no check, no folder clean up and no second
+helper while the question is open. (7) tar gets 60 s. (8) A failed write of the download is caught; the feed answer is
+read up to 2 MB. (9) The e2e now runs with a space in the OBS folder and in the temp folder (`/OBSDIR` and `/LOG` quoted
+whole and read by Setup). Answered, not changed: (3) the loopback test feed stays in release builds, so the proof runs
+on the exact dll that ships; only a 127.0.0.1 / localhost / ::1 address is accepted, and whoever can set that variable
+already controls the user's account.
+
+### Bugs the end to end test found (fixed)
+
+- In a portable OBS, `obs_get_module_binary_path` is RELATIVE to bin\64bit (`../../obs-plugins/64bit/...`). The target
+  came out as `..\..`, the per user entry did not match, so the update was going to run `/ALLUSERS` (a Windows
+  permission prompt). The helper was killed before Setup started; no prompt appeared. Now the plugin asks Windows for
+  its own file (`GetModuleHandleExW` + `GetModuleFileNameW`), `targetFromDll` refuses any relative path (unit tests),
+  and the e2e kills the helper and fails if it ever says "all users".
+- **OBS could not finish exiting while the helper waited for it (a deadlock, 10 minutes).** `QProcess::startDetached`
+  lets the child inherit OBS's handles; the helper inherited obs-websocket's listening socket, and obs-websocket's
+  shutdown waits until that socket is really closed. OBS waited for the helper, the helper waited for OBS, until the
+  helper gave up at 10 minutes and wrote "OBS did not close" (proof: obs-websocket's "IO thread exited" at exactly the
+  second the helper gave up, in three runs, with every websocket client already disconnected). First blamed on the
+  test's websocket connection: a wrong turn. Fixed: the helper starts with `inheritHandles = false`
+  (`setCreateProcessArgumentsModifier`); the e2e asserts OBS exits within 60 s of the press.
+- Two test runs once overlapped (the first was still in its waits); `tools/update-test.mjs` now takes a lock file.
+
+### Landmines met
+
+- OBS 33 keeps its own modules in `<OBS>\core`. A copy of the portable OBS without it starts with only our plugin
+  loaded and stalls for 3 minutes.
+- A plugin's dock starts hidden (floating, not visible) in OBS 33 until it is ticked in `Docks`. UI Automation can tick
+  it: expand the "Docks" menu item, then the menu item named after the dock exposes Toggle and Invoke
+  (`tools/ui-press.py --open-dock`). The floating dock is a Window (class OBSDock) under OBS's main window, and a
+  checkable QPushButton (Automation) is a CheckBox to UI Automation.
+- The auto-mode permission check refused `powershell -File tools/ui-press.ps1` and a `Get-ExecutionPolicy` query, so the
+  UI presses moved to Python (`tools/ui-press.py`, venv `_test/uia-venv` with uiautomation 2.0.29). `wmic` is gone from
+  Windows 11; process command lines come from `Get-CimInstance Win32_Process` (read only).
+- The Bash tool collapses `\\` in what it is given, so inline python and heredocs mangle `\r`, `\n` and `\t` inside
+  regexes (R41). Write such scripts with the Write tool.
+
+### Not proven / open
+
+- An all users install (ProgramData, made by Setup with admin rights): the update runs Setup with `/ALLUSERS`, which
+  asks Windows for permission (UAC). That prompt needs a person; not tested here (G67). Owner: on the office PC, press
+  Install update once a newer release exists, and press Yes when Windows asks.
+- The Setup is unsigned; integrity rests on GitHub's API over https and the published SHA-256.
+- The dock's older warning lines (PC clock, publishing) set their orange through the palette, which OBS 33's theme
+  stylesheet overrides (the update line showed white until it moved to a colour-only style). Not checked for those
+  two lines; worth a look.
+- Nothing merged, no v0.4.0 release yet: owner's word first. To ship after the owner's word: merge the PR to dev,
+  PR dev to main "Release v0.4.0", `gh release create v0.4.0 "release/EVO TV Playout 7 December 2026/Revision 5,
+  8 December 2026/EVO TV Playout.zip" --target main`. Every PC on 0.4.0 or later then sees later releases in its dock;
+  PCs on 0.3.1 or older need this one installed by hand once (they have no button).

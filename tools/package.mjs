@@ -3,6 +3,8 @@
 //   node tools/package.mjs [--rebuild] [--skip-build] [--set "7 December 2026"] [--revision 1] [--note "8 December 2026"]
 //     --rebuild     overwrite the revision folder when it was never sent (default: refuse to write into a folder that has files)
 //     --skip-build  skip the cmake step (use the DLL that is already built)
+//   Test releases for tools/update-test.mjs (never written to release/, only under _test):
+//     --skip-build --version 0.4.1 --dll <dll> --helper <exe> --out-zip _test/.../EVO.TV.Playout.zip
 // Output: release/EVO TV Playout <set date>/Revision <n>, <note date>/EVO TV Playout.zip (release/ is not in git).
 // No dependencies. Needs Inno Setup 6 (winget install JRSoftware.InnoSetup) and tar.exe (Windows 10 and later).
 import { spawnSync } from "node:child_process";
@@ -38,12 +40,16 @@ const run = (cmd, a, o = {}) => {
 const TAR = (process.env.SystemRoot || "C:/Windows") + "/System32/tar.exe"; // bsdtar writes real zips (Git's GNU tar reads "C:" as a host)
 const DASH = new RegExp("[" + String.fromCharCode(0x2013, 0x2014) + "]");
 
-const version = JSON.parse(readFileSync(join(ROOT, "buildspec.json"), "utf8")).version;
-console.log(`EVO TV Playout ${version}`);
+const OUT_ZIP = opt("out-zip", "") ? resolve(opt("out-zip", "")) : "";
+if (OUT_ZIP && !OUT_ZIP.toLowerCase().startsWith(join(ROOT, "_test").toLowerCase() + "\\")) fail("--out-zip must be under _test (test releases never go to release/)");
+if (!OUT_ZIP && (opt("version", "") || opt("dll", "") || opt("helper", ""))) fail("--version, --dll and --helper are for test releases only (with --out-zip)");
+const version = opt("version", JSON.parse(readFileSync(join(ROOT, "buildspec.json"), "utf8")).version);
+console.log(`EVO TV Playout ${version}${OUT_ZIP ? " (test release)" : ""}`);
 
-// 1. The DLL, rebuilt from source.
-const DLL = join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout.dll");
-if (!flag("skip-build")) {
+// 1. The DLL, rebuilt from source, and the update helper built with it.
+const DLL = opt("dll", "") ? resolve(opt("dll", "")) : join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout.dll");
+const HELPER = opt("helper", "") ? resolve(opt("helper", "")) : join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout-updater.exe");
+if (!flag("skip-build") && !opt("dll", "")) {
 	const cmake = [
 		"cmake",
 		"C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
@@ -55,7 +61,9 @@ if (!flag("skip-build")) {
 	if (b.status !== 0) fail("cmake build failed");
 }
 if (!existsSync(DLL)) fail("evotv-playout.dll not built: " + DLL);
+if (!existsSync(HELPER)) fail("evotv-playout-updater.exe not built: " + HELPER);
 console.log("dll " + statSync(DLL).size + " bytes sha256 " + sha256(DLL));
+console.log("helper " + statSync(HELPER).size + " bytes sha256 " + sha256(HELPER));
 
 // 2. Microsoft's VC++ runtime, pinned by hash and checked for a Microsoft signature.
 const vc = JSON.parse(readFileSync(join(ROOT, "installer", "vc-redist.json"), "utf8"));
@@ -86,12 +94,22 @@ guide = guide.replace(/<!--SHOT:([a-z0-9-]+)-->/g, (_, name) => {
 const problems = standaloneProblems(guide);
 if (problems.length) fail("Install guide is not standalone: " + problems.join(" | "));
 if (DASH.test(guide)) fail("Install guide holds an em or en dash");
-const work = join(ROOT, "_test", "package-build");
+const work = join(ROOT, "_test", OUT_ZIP ? "package-build-test-" + version : "package-build"); // a test release never touches the real build area
 rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
 const GUIDE = join(work, "Install guide.html");
 writeFileSync(GUIDE, guide);
 console.log("guide " + statSync(GUIDE).size + " bytes, standalone");
+
+// The plugin's data folder as it ships: the files in data/ plus the update helper (a built file, not kept in git).
+const copyTree = (from, to) => {
+	mkdirSync(to, { recursive: true });
+	for (const e of readdirSync(from, { withFileTypes: true }))
+		e.isDirectory() ? copyTree(join(from, e.name), join(to, e.name)) : copyFileSync(join(from, e.name), join(to, e.name));
+};
+const DATA = join(work, "data");
+copyTree(join(ROOT, "data"), DATA);
+copyFileSync(HELPER, join(DATA, "evotv-playout-updater.exe"));
 
 // 4. The Setup.
 const ISCC = [
@@ -106,7 +124,7 @@ const iscc = run(ISCC, [
 	"/Q",
 	"/DAppVersion=" + version,
 	"/DDllPath=" + DLL,
-	"/DDataDir=" + join(ROOT, "data"),
+	"/DDataDir=" + DATA,
 	"/DGuidePath=" + GUIDE,
 	"/DVcRedist=" + VC,
 	"/DVcRedistVersion=" + vc.version,
@@ -131,12 +149,7 @@ copyFileSync(join(ROOT, "installer", "manual-install.ps1"), join(stage, "Manual 
 copyFileSync(join(ROOT, "installer", "manual-install.cmd"), join(stage, "Manual install", "Install manually.cmd"));
 copyFileSync(join(ROOT, "LICENSE"), join(stage, "Manual install", "LICENSE.txt"));
 copyFileSync(VC, join(stage, "Manual install", "Prerequisites", "vc_redist.x64.exe"));
-const copyTree = (from, to) => {
-	mkdirSync(to, { recursive: true });
-	for (const e of readdirSync(from, { withFileTypes: true }))
-		e.isDirectory() ? copyTree(join(from, e.name), join(to, e.name)) : copyFileSync(join(from, e.name), join(to, e.name));
-};
-copyTree(join(ROOT, "data"), join(stage, "Manual install", "data"));
+copyTree(DATA, join(stage, "Manual install", "data"));
 const readme = [
 	`EVO TV Playout ${version}: plugin for OBS Studio 32 and 33 (Windows 10 or 11, 64-bit).`,
 	`1. Close OBS Studio, also the small icon near the clock. Keep this folder unzipped (do not run Setup from inside the zip window).`,
@@ -149,15 +162,21 @@ writeFileSync(join(stage, "Read me first.txt"), readme);
 
 const setDir = join(ROOT, "release", `EVO TV Playout ${SET_DATE}`);
 const revDir = join(setDir, `Revision ${REVISION}, ${NOTE_DATE}`);
-if (existsSync(revDir) && readdirSync(revDir).length) {
-	if (!flag("rebuild")) fail(`${revDir} already has files. A revision that was sent is never written into: use the next revision (--revision N --note "date"), or --rebuild for one never sent.`);
-	rmSync(revDir, { recursive: true, force: true });
+let ZIP = OUT_ZIP;
+if (OUT_ZIP) {
+	mkdirSync(dirname(OUT_ZIP), { recursive: true });
+	rmSync(OUT_ZIP, { force: true });
+} else {
+	if (existsSync(revDir) && readdirSync(revDir).length) {
+		if (!flag("rebuild")) fail(`${revDir} already has files. A revision that was sent is never written into: use the next revision (--revision N --note "date"), or --rebuild for one never sent.`);
+		rmSync(revDir, { recursive: true, force: true });
+	}
+	mkdirSync(revDir, { recursive: true });
+	ZIP = join(revDir, "EVO TV Playout.zip");
 }
-mkdirSync(revDir, { recursive: true });
-const ZIP = join(revDir, "EVO TV Playout.zip");
 const tar = run(TAR, ["-a", "-c", "-f", ZIP, "-C", join(work, "stage"), "EVO TV Playout"]);
 if (tar.status !== 0) fail("zip failed: " + tar.stderr);
-writeFileSync(
+if (!OUT_ZIP) writeFileSync(
 	join(setDir, "Read me first.txt"),
 	[
 		`EVO TV Playout, set of ${SET_DATE}.`,
@@ -169,7 +188,7 @@ writeFileSync(
 
 // 6. Prove the zip: list it and name what is in it.
 const list = run(TAR, ["-tf", ZIP]).stdout.split(/\r?\n/).filter(Boolean);
-const need = [SETUP_NAME, "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1", "Manual install/data/locale/en-US.ini", "Manual install/data/qt-plugins/tls/qschannelbackend.dll", "Manual install/Prerequisites/vc_redist.x64.exe"];
+const need = [SETUP_NAME, "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1", "Manual install/data/locale/en-US.ini", "Manual install/data/qt-plugins/tls/qschannelbackend.dll", "Manual install/data/evotv-playout-updater.exe", "Manual install/Prerequisites/vc_redist.x64.exe"];
 for (const n of need) if (!list.includes("EVO TV Playout/" + n)) fail("zip lacks " + n);
 console.log(list.map((l) => "  " + l).join("\n"));
 console.log(`ZIP ${ZIP}\n  ${statSync(ZIP).size} bytes\n  sha256 ${sha256(ZIP)}`);

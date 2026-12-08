@@ -5,6 +5,7 @@
 //        package guide installer   (the packaging gates, G32 to G34)
 //        publish contract publish-legacy publish-live publish-multi xmltv   (schedule publishing, G35 to G39)
 //        sync sync-live sync-real sync-ui sync-privacy   (media library and two way sync, G43 to G48)
+//        https update-unit update-helper update-e2e   (https inside OBS G53 and G62, the Install update button G55 to G61)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -25,6 +26,39 @@ const fail = (msg) => {
 	process.exitCode = 1;
 };
 const git = (...a) => execFileSync("git", a, { cwd: ROOT, encoding: "utf8" }).trim();
+const sha256File = (f) => (existsSync(f) ? createHash("sha256").update(readFileSync(f)).digest("hex") : null);
+// The DLL names a PE file imports (reads the import directory; enough for our own small exe).
+function peImports(buf) {
+	try {
+		const pe = buf.readUInt32LE(0x3c);
+		if (buf.readUInt32LE(pe) !== 0x4550) return null;
+		const nSections = buf.readUInt16LE(pe + 6);
+		const optSize = buf.readUInt16LE(pe + 20);
+		const opt = pe + 24;
+		const magic = buf.readUInt16LE(opt);
+		const dirs = opt + (magic === 0x20b ? 112 : 96);
+		const importRva = buf.readUInt32LE(dirs + 8);
+		const secs = opt + optSize;
+		const toOff = (rva) => {
+			for (let i = 0; i < nSections; i++) {
+				const s = secs + i * 40;
+				const va = buf.readUInt32LE(s + 12), size = Math.max(buf.readUInt32LE(s + 8), buf.readUInt32LE(s + 16)), raw = buf.readUInt32LE(s + 20);
+				if (rva >= va && rva < va + size) return rva - va + raw;
+			}
+			return -1;
+		};
+		const out = [];
+		for (let d = toOff(importRva); d > 0; d += 20) {
+			const nameRva = buf.readUInt32LE(d + 12);
+			if (!nameRva) break;
+			const o = toOff(nameRva);
+			out.push(buf.toString("latin1", o, buf.indexOf(0, o)));
+		}
+		return out;
+	} catch {
+		return null;
+	}
+}
 
 function newestObsLog() {
 	const dir = join(OBS, "config", "obs-studio", "logs");
@@ -161,7 +195,7 @@ const checks = {
 		const tar = join(process.env.SystemRoot || "C:/Windows", "System32", "tar.exe");
 		const list = execFileSync(tar, ["-tf", zip], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
 		const need = ["EVO TV Playout Setup " + ver + ".exe", "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1",
-			"Manual install/Install manually.cmd", "Manual install/data/locale/en-US.ini", "Manual install/data/qt-plugins/tls/qschannelbackend.dll", "Manual install/Prerequisites/vc_redist.x64.exe", "Manual install/LICENSE.txt"];
+			"Manual install/Install manually.cmd", "Manual install/data/locale/en-US.ini", "Manual install/data/qt-plugins/tls/qschannelbackend.dll", "Manual install/data/evotv-playout-updater.exe", "Manual install/Prerequisites/vc_redist.x64.exe", "Manual install/LICENSE.txt"];
 		const missing = need.filter((n) => !list.includes("EVO TV Playout/" + n));
 		if (missing.length) return fail("zip lacks: " + missing.join(", "));
 		const size = statSync(zip).size;
@@ -682,7 +716,9 @@ const checks = {
 		const r = JSON.parse(readFileSync(f, "utf8"));
 		if (!r.tls || !r.tls.supports || !/schannel/i.test(r.tls.active)) return fail("no working TLS backend: " + JSON.stringify(r.tls));
 		if (!r.clock || !/clock check offset=-?\d+ ms rtt=\d+ ms/.test(r.clock)) return fail("the https request did not come back: " + r.clock);
-		console.log(`OK https backend ${r.tls.active}, ${r.clock.replace(/^.*clock check /, "clock check ")} against https://api.evotv.co`);
+		if (!r.update || !/update check 1: (up to date \(running [\d.]+, latest [\d.]+\)|[\d.]+ available)/.test(r.update))
+			return fail("the update check against https://api.github.com did not come back: " + r.update);
+		console.log(`OK https backend ${r.tls.active}, ${r.clock.replace(/^.*clock check /, "clock check ")} against https://api.evotv.co; ${r.update.replace(/^.*update check 1: /, "GitHub release feed: ")}`);
 	},
 	"sync-ui"() {
 		const rows = syncRows("ui");
@@ -705,6 +741,44 @@ const checks = {
 		const files = existsSync(cfgDir) ? readdirSync(cfgDir).filter((f) => f.endsWith(".json")).map((f) => readFileSync(join(cfgDir, f), "utf8")).join(String.fromCharCode(10)) : "";
 		if (/evtv_pk_[0-9a-f]{8}_[0-9a-f]{8,}|evo_pk_test/.test(files)) return fail("a key is in a plugin file in plain text (it must be DPAPI only)");
 		console.log("OK sync-privacy nothing the site received holds a path, a drive letter, a user name or the key; no key in any OBS log or plugin file");
+	},
+	"update-unit"() {
+		const exe = join(ROOT, "build_x64", "RelWithDebInfo", "update-tests.exe");
+		if (!existsSync(exe)) return fail("no test executable at " + exe);
+		const r = spawnSync(exe, [], { encoding: "utf8" });
+		const m = /OK update-unit (\d+) passed, 0 failed/.exec(r.stdout || "");
+		if (r.status !== 0 || !m) return fail("update tests failed: " + r.stdout + r.stderr);
+		console.log(m[0]);
+	},
+	"update-helper"() {
+		const exe = join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout-updater.exe");
+		if (!existsSync(exe)) return fail("helper not built: " + exe);
+		const dlls = peImports(readFileSync(exe));
+		if (!dlls) return fail("could not read the helper's imports");
+		const runtime = dlls.filter((d) => /^(vcruntime|msvcp|api-ms-win-crt|ucrtbase|qt6)/i.test(d));
+		if (runtime.length) return fail("the helper needs runtime DLLs: " + runtime.join(", "));
+		const st = spawnSync(exe, ["--self-test"], { encoding: "utf8", timeout: 30000 });
+		const m = /OK helper-selftest (\d+) passed, 0 failed/.exec(st.stdout || "");
+		if (st.status !== 0 || !m) return fail("helper self test: " + (st.stdout || "") + (st.stderr || ""));
+		const src = readFileSync(join(ROOT, "src", "updater.cpp"), "utf8");
+		if (!/QFile::copy\(helperSrc, helper\)/.test(src) || !/launcher\.setProgram\(helper\)/.test(src)) return fail("the plugin does not run the helper from its temp copy");
+		// the helper must not inherit OBS's handles, or OBS cannot finish exiting while the helper waits for it
+		if (!/inheritHandles = false/.test(src)) return fail("the helper is started with OBS's handles (OBS and the helper would wait for each other)");
+		const pkg = readFileSync(join(ROOT, "tools", "package.mjs"), "utf8");
+		const inst = readFileSync(join(ROOT, "tools", "install.ps1"), "utf8");
+		if (!pkg.includes("evotv-playout-updater.exe") || !inst.includes("evotv-playout-updater.exe")) return fail("the helper is not shipped by package.mjs and install.ps1");
+		console.log(`OK update-helper ${statSync(exe).size} bytes, imports ${dlls.join(" ")} (no runtime DLL); ${m[0]}`);
+	},
+	"update-e2e"() {
+		const f = join(TEST, "update-e2e.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/update-test.mjs)");
+		const r = JSON.parse(readFileSync(f, "utf8"));
+		const bad = Object.entries(r.observations || {}).filter(([, v]) => v !== true).map(([k, v]) => k + "=" + JSON.stringify(v));
+		if (!r.observations || Object.keys(r.observations).length < 10) return fail("too few observations in " + f);
+		if (bad.length) return fail("update e2e: " + bad.join("; "));
+		const dllNow = sha256File(DLL);
+		if (r.oldDllSha !== dllNow) return fail("the e2e ran on another build of the plugin (run it again on this DLL)");
+		console.log(`OK update-e2e ${Object.keys(r.observations).length} observations (${r.at}): ${Object.keys(r.observations).join(", ")}`);
 	},
 	"ui-rules"() {
 		const files = listFiles().filter((f) => /^src\/.*\.(cpp|hpp)$/.test(f));

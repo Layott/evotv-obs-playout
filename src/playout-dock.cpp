@@ -5,6 +5,7 @@
 #include "media-probe.hpp"
 #include "playout-engine.hpp"
 #include "settings.hpp"
+#include "updater.hpp"
 
 #include <QApplication>
 #include <QDateTime>
@@ -57,8 +58,9 @@ void DropTable::dropEvent(QDropEvent *e)
 
 // -------------------------------------------------------------------------------------- PlayoutDock
 
-PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, QWidget *parent)
-	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_clockCk(clock), m_status(status)
+PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine, ClockCheck *clock, PublishStatus *status, Updater *updater,
+			 QWidget *parent)
+	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_status(status), m_clockCk(clock), m_updater(updater)
 {
 	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
@@ -92,6 +94,20 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	}
 	m_clockWarn->hide();
 	lay->addWidget(m_clockWarn);
+
+	// A newer release: "Update x.y.z available" and the Install update button (inbox 16). Never installs by itself.
+	{
+		auto *row = new QHBoxLayout;
+		m_updateText = new QLabel;
+		m_updateText->setWordWrap(true);
+		m_updateText->setTextFormat(Qt::PlainText);
+		m_updateBtn = new QPushButton("Install update");
+		row->addWidget(m_updateText, 1);
+		row->addWidget(m_updateBtn);
+		lay->addLayout(row);
+		m_updateText->hide();
+		m_updateBtn->hide();
+	}
 
 	// Publishing: one line per destination (schedule and now airing), and the XMLTV file
 	m_publish = new QLabel;
@@ -215,6 +231,9 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 	refreshClock();
 	connect(m_status, &PublishStatus::changed, this, &PlayoutDock::refreshPublish);
 	refreshPublish();
+	connect(m_updater, &Updater::changed, this, &PlayoutDock::refreshUpdate);
+	connect(m_updateBtn, &QPushButton::clicked, this, [this]() { m_updater->install(this); });
+	refreshUpdate();
 
 	m_clock.setInterval(1000);
 	connect(&m_clock, &QTimer::timeout, this, &PlayoutDock::refreshStates);
@@ -273,6 +292,17 @@ void PlayoutDock::refreshPublish()
 	QPalette pal = m_publish->palette();
 	pal.setColor(QPalette::WindowText, bad ? QColor(230, 140, 40) : pal.color(QPalette::PlaceholderText));
 	m_publish->setPalette(pal);
+}
+
+void PlayoutDock::refreshUpdate()
+{
+	const QString t = m_updater->text();
+	m_updateText->setText(t);
+	m_updateText->setVisible(!t.isEmpty());
+	// OBS 33's theme stylesheet wins over a label's palette, so the warning colour goes in as a colour-only style
+	m_updateText->setStyleSheet(m_updater->warn() ? QString("color: rgb(230, 140, 40);") : QString());
+	m_updateBtn->setVisible(m_updater->buttonShown());
+	m_updateBtn->setEnabled(m_updater->buttonEnabled());
 }
 
 void PlayoutDock::refreshClock()

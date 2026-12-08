@@ -75,10 +75,14 @@ target_sources(
     src/clock-check.hpp
     src/calendar-view.cpp
     src/calendar-view.hpp
+    src/update-core.cpp
+    src/update-core.hpp
+    src/updater.cpp
+    src/updater.hpp
 )
 
 if(WIN32)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys shell32 uuid)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys shell32 uuid version)
 endif()
 
 # Keep the build machine's folder out of the shipped dll (the debug path it carries); the dll only records the pdb name.
@@ -154,6 +158,30 @@ add_custom_command(
   COMMAND_EXPAND_LISTS
 )
 add_test(NAME sync-tests COMMAND sync-tests)
+
+# Install update button tests: release feed, versions, addresses, install target, Setup and relaunch arguments (Qt Core and Network, no OBS).
+add_executable(update-tests tests/update-tests.cpp src/update-core.cpp src/update-core.hpp)
+target_link_libraries(update-tests PRIVATE Qt6::Core Qt6::Network)
+set_target_properties(update-tests PROPERTIES AUTOMOC ON)
+add_custom_command(
+  TARGET update-tests
+  POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:update-tests> $<TARGET_FILE_DIR:update-tests>
+  COMMAND_EXPAND_LISTS
+)
+add_test(NAME update-tests COMMAND update-tests)
+
+# The update helper: waits for OBS to close, runs the Setup, reopens OBS. Plain Win32 with the C runtime linked in
+# (static), so it needs no VC++ runtime DLL. Shipped in the plugin's data folder by tools/package.mjs and install.ps1.
+if(WIN32)
+  add_executable(evotv-playout-updater WIN32 src/updater-helper.cpp)
+  set_property(TARGET evotv-playout-updater PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  target_link_libraries(evotv-playout-updater PRIVATE shell32 bcrypt)
+  if(MSVC)
+    target_link_options(evotv-playout-updater PRIVATE /PDBALTPATH:%_PDB%)
+  endif()
+  add_dependencies(${CMAKE_PROJECT_NAME} evotv-playout-updater)
+endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
