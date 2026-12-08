@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <cstdio>
 
@@ -200,6 +201,352 @@ static void testDst()
 	CHECK(r.dayStartMs(after.addDays(1)) - r.dayStartMs(after) == 23 * H);
 }
 
+static void testCorrupt()
+{
+	Rundown r(QTimeZone::utc());
+	QString err;
+	Item it;
+	it.startMs = 1000000;
+	it.durationMs = 60000;
+	it.title = "keep";
+	r.add(it);
+	// Garbage, wrong format, bad item: every one fails and leaves the rundown untouched.
+	CHECK(!r.fromJson("{ not json", &err));
+	CHECK(!r.fromJson("{\"format\":\"other\",\"items\":[]}", &err));
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\"}", &err));
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\",\"items\":[{\"id\":\"x\",\"start\":\"nope\"}]}", &err));
+	CHECK(r.all().size() == 1 && r.all()[0].title == "keep");
+	CHECK(r.fromJson(r.toJson(), &err));
+	CHECK(r.all().size() == 1);
+}
+
+static void testInOut()
+{
+	Rundown r(QTimeZone::utc());
+	QString err;
+	// A version 1 file (no in/out fields) still loads, with in 0 and out 0.
+	const QByteArray v1 = "{\"format\":\"evotv-playout-rundown\",\"version\":1,\"items\":[{\"id\":\"a\","
+			      "\"start\":\"2026-12-08T10:00:00.000Z\",\"durationMs\":60000,\"kind\":\"file\","
+			      "\"path\":\"x.mp4\",\"scene\":\"\",\"title\":\"old\",\"subtitle\":\"\"}]}";
+	CHECK(r.fromJson(v1, &err));
+	CHECK(r.all().size() == 1);
+	CHECK(r.all()[0].inPointMs == 0 && r.all()[0].outPointMs == 0 && r.all()[0].fileLengthMs == 0);
+	CHECK(r.all()[0].durationMs == 60000);
+	CHECK(!r.fromJson("{\"format\":\"evotv-playout-rundown\",\"version\":3,\"items\":[]}", &err));
+	CHECK(r.all().size() == 1);
+
+	// Version 2 round trip.
+	Rundown r2(QTimeZone::utc());
+	Item it;
+	it.startMs = r2.toMs(QDate(2026, 12, 8), QTime(10, 0));
+	it.inPointMs = 10000;
+	it.outPointMs = 40000;
+	it.fileLengthMs = 60000;
+	it.durationMs = 30000;
+	it.title = "part";
+	it.path = "y.mp4";
+	r2.add(it);
+	const QByteArray j = r2.toJson();
+	CHECK(j.contains("\"version\": 2"));
+	Rundown r3(QTimeZone::utc());
+	CHECK(r3.fromJson(j, &err));
+	const Item b = r3.all()[0];
+	CHECK(b.inPointMs == 10000 && b.outPointMs == 40000 && b.fileLengthMs == 60000 && b.durationMs == 30000);
+
+	// Lengths: out minus in, or file length minus in when out is 0.
+	CHECK(b.playLenMs() == 30000);
+	Item c = b;
+	c.outPointMs = 0;
+	CHECK(c.playLenMs() == 50000);
+	c.fileLengthMs = 0;
+	CHECK(c.playLenMs() == 0); // unknown
+
+	// Take offset math: position in the file is the in point plus the time into the slot.
+	const qint64 S = b.startMs;
+	CHECK(b.filePositionAt(S) == 10000);
+	CHECK(b.filePositionAt(S + 5000) == 15000);
+	CHECK(b.filePositionAt(S - 1000) == 10000);
+	// Resume after a restart 20 s into the slot lands at in + 20 s.
+	CHECK(b.filePositionAt(S + 20000) == 30000);
+
+	// Out point earlier than the slot end: the slot is 60 s but the picture stops after 30 s.
+	Item d = b;
+	d.durationMs = 60000;
+	CHECK(d.endMs() == S + 60000);
+	CHECK(d.airEndMs() == S + 30000);
+	Rundown r4(QTimeZone::utc());
+	r4.add(d);
+	CHECK(r4.onAirAt(S + 29999).has_value());
+	CHECK(!r4.onAirAt(S + 30000).has_value()); // filler from here to the next boundary
+	CHECK(r4.nextBoundaryAfter(S + 1) == S + 30000);
+	CHECK(r4.lastBoundaryAtOrBefore(S + 31000) == S + 30000);
+	// A slot shorter than the part keeps the slot.
+	Item e = b;
+	e.durationMs = 20000;
+	CHECK(e.airEndMs() == S + 20000);
+
+	// Copy day carries in and out.
+	const QDate day(2026, 12, 8), next(2026, 12, 9);
+	CHECK(r4.copyDay(day, {next}, Rundown::CopyMode::Add) == 1);
+	const Item cp = r4.itemsOnDay(next)[0];
+	CHECK(cp.inPointMs == 10000 && cp.outPointMs == 40000 && cp.fileLengthMs == 60000);
+	// Key changes with the in point so an edit retakes the item.
+	Item f = b;
+	f.inPointMs = 12000;
+	CHECK(f.key() != b.key());
+}
+
+
+// ------------------------------------------------------------------ planning ahead (inbox 6 and 7)
+
+static void testPlanning(const QTimeZone &zone, const char *label)
+{
+	std::printf("-- planning %s\n", label);
+	// Pure date helpers
+	const QDate a(2027, 1, 28);
+	CHECK(Rundown::repeatDates(a, 7, QDate(2027, 3, 1)) ==
+	      QList<QDate>({QDate(2027, 1, 28), QDate(2027, 2, 4), QDate(2027, 2, 11), QDate(2027, 2, 18), QDate(2027, 2, 25)}));
+	CHECK(Rundown::repeatDates(a, 0, QDate(2027, 3, 1)).isEmpty());
+	CHECK(Rundown::repeatDates(a, 7, QDate(2027, 1, 1)).isEmpty());
+	CHECK(Rundown::repeatDates(a, 1, QDate(2027, 12, 31), 10).size() == 10);
+	CHECK(Rundown::repeatDates(a, 7, a) == QList<QDate>({a})); // until is inclusive
+	const QDate mon(2026, 12, 7);
+	CHECK(Rundown::weekTargets(mon, 3, QDate()) ==
+	      QList<QDate>({QDate(2026, 12, 14), QDate(2026, 12, 21), QDate(2026, 12, 28)}));
+	CHECK(Rundown::weekTargets(mon, 0, QDate(2027, 1, 5)).size() == 4); // Dec 14, 21, 28, Jan 4
+	CHECK(Rundown::weekTargets(mon, 0, QDate(2027, 1, 3)).size() == 3);
+	CHECK(Rundown::weekTargets(mon, 0, QDate(2026, 12, 10)).isEmpty());
+	CHECK(Rundown::monthTargets(QDate(2026, 11, 17), 3) ==
+	      QList<QDate>({QDate(2026, 12, 1), QDate(2027, 1, 1), QDate(2027, 2, 1)}));
+
+	// itemsInRange is half open and summarize reads gaps, overlaps and unset lengths
+	{
+		Rundown r(zone);
+		const QDate d(2027, 1, 6);
+		r.add(mk(r, d, "08:00", 60, "A"));
+		r.add(mk(r, d, "10:00", 30, "B")); // gap 08:00+60 = 09:00 to 10:00 = 60 min
+		r.add(mk(r, d, "10:20", 30, "C")); // overlaps B (B ends 10:30)
+		r.add(mk(r, d, "11:00", 0, "D"));  // no length yet
+		r.add(mk(r, d.addDays(1), "00:00", 30, "next day"));
+		CHECK(r.itemsInRange(r.toMs(d, QTime(8, 0)), r.toMs(d, QTime(10, 0))).size() == 1); // end excluded
+		CHECK(r.itemsInRange(r.toMs(d, QTime(8, 0)), r.toMs(d, QTime(10, 1))).size() == 2);
+		CHECK(r.itemsInRange(r.dayStartMs(d), r.dayStartMs(d.addDays(2))).size() == 5);
+		const DaySummary s = r.summarize(d, 5 * MIN);
+		CHECK(s.count == 4);
+		CHECK(s.firstStartMs == r.toMs(d, QTime(8, 0)));
+		CHECK(s.lastEndMs == r.toMs(d, QTime(10, 50)));
+		CHECK(s.gapCount == 1 && s.longestGapMs == 60 * MIN);
+		CHECK(s.overlaps);
+		CHECK(s.unsetLength == 1);
+		CHECK(r.summarize(d, 61 * MIN).gapCount == 0); // threshold is "at least"
+		CHECK(r.summarize(d, 60 * MIN).gapCount == 1);
+		CHECK(r.summarize(d.addDays(5), 5 * MIN).count == 0);
+		CHECK(!r.summarize(d.addDays(1), 5 * MIN).overlaps);
+	}
+
+	// Copy week: a 7 day block starting on a Wednesday, onto the following 2 weeks
+	{
+		Rundown r(zone);
+		const QDate wed(2027, 1, 6); // a Wednesday
+		r.add(mk(r, wed, "08:00", 60, "W1"));
+		r.add(mk(r, wed.addDays(2), "20:00", 60, "W2")); // Friday
+		r.add(mk(r, wed.addDays(6), "23:30", 60, "W3")); // next Tuesday, last day of the block
+		r.add(mk(r, wed.addDays(7), "09:00", 30, "outside")); // the next block, not copied
+		int nsig = 0;
+		QObject::connect(&r, &Rundown::changed, [&](const QList<QDate> &) { ++nsig; });
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 2, QDate()), Rundown::CopyMode::Add) == 6);
+		CHECK(nsig == 1); // one batch, one signal
+		CHECK(titles(r.itemsOnDay(wed.addDays(7))) == QStringList({"W1", "outside"}));
+		CHECK(r.itemsOnDay(wed.addDays(7))[0].startMs == r.toMs(wed.addDays(7), QTime(8, 0)));
+		CHECK(titles(r.itemsOnDay(wed.addDays(9))) == QStringList({"W2"}));
+		CHECK(titles(r.itemsOnDay(wed.addDays(13))) == QStringList({"W3"}));
+		CHECK(titles(r.itemsOnDay(wed.addDays(14))) == QStringList({"W1"}));
+		CHECK(titles(r.itemsOnDay(wed.addDays(20))) == QStringList({"W3"}));
+		CHECK(r.itemsOnDay(wed).size() == 1); // source untouched
+		// Replace empties the target block first, only inside the 7 days
+		Rundown q(zone);
+		q.add(mk(q, wed, "08:00", 60, "S"));
+		q.add(mk(q, wed.addDays(8), "12:00", 30, "gone"));        // inside block 1
+		q.add(mk(q, wed.addDays(14), "00:00", 30, "kept"));       // first moment of block 2 start is block 2: replaced
+		q.add(mk(q, wed.addDays(21), "00:00", 30, "after"));      // first moment after block 2: kept
+		CHECK(q.copyWeek(wed, {wed.addDays(7), wed.addDays(14)}, Rundown::CopyMode::Replace) == 2);
+		CHECK(titles(q.itemsInRange(q.dayStartMs(wed.addDays(7)), q.dayStartMs(wed.addDays(21)))) == QStringList({"S", "S"}));
+		CHECK(titles(q.itemsOnDay(wed.addDays(21))) == QStringList({"after"}));
+		// A block copied onto itself is skipped
+		CHECK(q.copyWeek(wed, {wed}, Rundown::CopyMode::Replace) == 0);
+	}
+
+	// Repeat until on Copy day and Copy time range (month end crossed)
+	{
+		Rundown r(zone);
+		const QDate d(2027, 1, 25);
+		r.add(mk(r, d, "09:00", 30, "A"));
+		r.add(mk(r, d, "21:00", 30, "B"));
+		const QList<QDate> t = Rundown::repeatDates(d.addDays(2), 2, QDate(2027, 2, 6)); // 27, 29 Jan, 31 Jan, 2, 4, 6 Feb
+		CHECK(t.size() == 6);
+		CHECK(r.copyDay(d, t, Rundown::CopyMode::Add) == 12);
+		CHECK(r.itemsOnDay(QDate(2027, 1, 31)).size() == 2);
+		CHECK(r.itemsOnDay(QDate(2027, 2, 6)).size() == 2);
+		CHECK(r.itemsOnDay(QDate(2027, 2, 5)).size() == 0);
+		CHECK(r.copyRange(d, QTime(20, 0), QTime(23, 0), Rundown::repeatDates(QDate(2027, 2, 8), 7, QDate(2027, 3, 1)),
+				  std::nullopt, Rundown::CopyMode::Add) == 4); // Feb 8, 15, 22, Mar 1
+		CHECK(titles(r.itemsOnDay(QDate(2027, 3, 1))) == QStringList({"B"}));
+	}
+
+	// Month mapping
+	{
+		const MonthMapping same = Rundown::mapMonth(QDate(2027, 1, 10), QDate(2027, 2, 3), MonthAlign::SameDates);
+		CHECK(same.maps.size() == 28 && same.skipped.size() == 3);
+		CHECK(same.maps[4].from == QDate(2027, 1, 5) && same.maps[4].to == QDate(2027, 2, 5));
+		CHECK(same.skipped[0].from == QDate(2027, 1, 29) && same.skipped[2].from == QDate(2027, 1, 31));
+		const MonthMapping wd = Rundown::mapMonth(QDate(2027, 1, 1), QDate(2027, 2, 1), MonthAlign::SameWeekdays);
+		// 1 Jan 2027 is a Friday and 1 Feb 2027 is a Monday: first Friday is 5 Feb
+		CHECK(wd.maps[0].from == QDate(2027, 1, 1) && wd.maps[0].to == QDate(2027, 2, 5));
+		CHECK(wd.maps[4].from == QDate(2027, 1, 5) && wd.maps[4].to == QDate(2027, 2, 2)); // 1st Tuesday
+		CHECK(wd.maps[11].from == QDate(2027, 1, 12) && wd.maps[11].to == QDate(2027, 2, 9)); // 2nd Tuesday
+		for (const DayMap &m : wd.maps)
+			CHECK(m.from.dayOfWeek() == m.to.dayOfWeek() && (m.from.day() - 1) / 7 == (m.to.day() - 1) / 7);
+		// 5th Fri, Sat, Sun of January have no place in February 2027
+		CHECK(wd.skipped.size() == 3 && wd.skipped[0].from == QDate(2027, 1, 29));
+		CHECK(wd.maps.size() + wd.skipped.size() == 31);
+		// 2028 is a leap year: 29 Jan lands on 29 Feb
+		const MonthMapping leap = Rundown::mapMonth(QDate(2028, 1, 1), QDate(2028, 2, 1), MonthAlign::SameDates);
+		CHECK(leap.skipped.size() == 2 && leap.maps.size() == 29);
+	}
+
+	// Copy month: same dates, skipped days listed, Replace empties the whole target month
+	{
+		Rundown r(zone);
+		r.add(mk(r, QDate(2027, 1, 5), "20:00", 60, "tue5"));
+		r.add(mk(r, QDate(2027, 1, 12), "20:00", 60, "tue12"));
+		r.add(mk(r, QDate(2027, 1, 29), "20:00", 60, "fri29"));
+		r.add(mk(r, QDate(2027, 1, 31), "20:00", 60, "sun31"));
+		r.add(mk(r, QDate(2027, 2, 20), "10:00", 60, "old"));
+		r.add(mk(r, QDate(2027, 3, 1), "10:00", 60, "march"));
+		int nsig = 0;
+		QObject::connect(&r, &Rundown::changed, [&](const QList<QDate> &) { ++nsig; });
+		CopyReport rep = r.copyMonth(QDate(2027, 1, 15), {QDate(2027, 2, 1)}, MonthAlign::SameDates, Rundown::CopyMode::Replace);
+		CHECK(nsig == 1);
+		CHECK(rep.copied == 2);
+		CHECK(rep.skipped.size() == 2 && rep.skipped[0].from == QDate(2027, 1, 29) && rep.skipped[1].from == QDate(2027, 1, 31));
+		CHECK(rep.skipped[0].to == QDate(2027, 2, 1));
+		CHECK(r.itemsOnDay(QDate(2027, 2, 5)).size() == 1 && r.itemsOnDay(QDate(2027, 2, 12)).size() == 1);
+		CHECK(r.itemsOnDay(QDate(2027, 2, 20)).isEmpty()); // Replace emptied February
+		CHECK(r.itemsOnDay(QDate(2027, 3, 1)).size() == 1); // March untouched
+		// Same weekdays onto March: the 1st Tuesday (5 Jan) lands on 2 Mar, the 2nd (12 Jan) on 9 Mar
+		rep = r.copyMonth(QDate(2027, 1, 1), {QDate(2027, 3, 1)}, MonthAlign::SameWeekdays, Rundown::CopyMode::Add);
+		CHECK(r.itemsOnDay(QDate(2027, 3, 2)).size() == 1 && r.itemsOnDay(QDate(2027, 3, 2))[0].title == "tue5");
+		CHECK(r.itemsOnDay(QDate(2027, 3, 9)).size() == 1 && r.itemsOnDay(QDate(2027, 3, 9))[0].title == "tue12");
+		// 29 Jan is a 5th Friday and 31 Jan a 5th Sunday; March 2027 has only four of each
+		CHECK(rep.skipped.size() == 2 && rep.skipped[0].from == QDate(2027, 1, 29) && rep.skipped[1].from == QDate(2027, 1, 31));
+		CHECK(r.itemsOnDay(QDate(2027, 3, 28)).isEmpty());
+		CHECK(r.itemsOnDay(QDate(2027, 3, 1)).size() == 1);                           // Add kept "march"
+		// A month copied onto itself is skipped
+		CHECK(r.copyMonth(QDate(2027, 1, 1), {QDate(2027, 1, 20)}, MonthAlign::SameDates, Rundown::CopyMode::Replace).copied == 0);
+		CHECK(r.itemsOnDay(QDate(2027, 1, 5)).size() == 1);
+		// Following months over the year end
+		Rundown y(zone);
+		y.add(mk(y, QDate(2026, 11, 10), "18:00", 30, "N"));
+		CHECK(y.copyMonth(QDate(2026, 11, 1), Rundown::monthTargets(QDate(2026, 11, 1), 3), MonthAlign::SameDates, Rundown::CopyMode::Add).copied == 3);
+		CHECK(y.itemsOnDay(QDate(2027, 1, 10)).size() == 1 && y.itemsOnDay(QDate(2027, 2, 10)).size() == 1);
+	}
+
+	// A preview counts what a copy would do and changes nothing (the confirmation in the dock reads it)
+	{
+		Rundown r(zone);
+		const QDate wed(2027, 1, 6);
+		r.add(mk(r, wed, "08:00", 60, "W1"));
+		r.add(mk(r, wed.addDays(2), "20:00", 60, "W2"));
+		r.add(mk(r, wed.addDays(7), "09:00", 30, "old1")); // in the first target week
+		r.add(mk(r, wed.addDays(8), "09:00", 30, "old2"));
+		r.add(mk(r, wed.addDays(14), "09:00", 30, "after")); // in no target week
+		int nsig = 0;
+		QObject::connect(&r, &Rundown::changed, [&](const QList<QDate> &) { ++nsig; });
+		const int before = r.all().size();
+		CopyPreview pv;
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 1, QDate()), Rundown::CopyMode::Replace, &pv) == 2);
+		CHECK(pv.writeItems == 2 && pv.writeDays == 2 && pv.removeItems == 2);
+		CHECK(r.all().size() == before && nsig == 0); // nothing written, nothing signalled
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 1, QDate()), Rundown::CopyMode::Add, &pv) == 2 && pv.removeItems == 0);
+		CHECK(r.copyDay(wed, {wed.addDays(1), wed.addDays(3)}, Rundown::CopyMode::Add, &pv) == 2 && pv.writeDays == 2);
+		CHECK(r.copyRange(wed, QTime(8, 0), QTime(9, 0), {wed.addDays(1)}, std::nullopt, Rundown::CopyMode::Replace, &pv) == 1);
+		CHECK(r.all().size() == before && nsig == 0);
+		// The same copy for real then matches the preview
+		CHECK(r.copyWeek(wed, Rundown::weekTargets(wed, 1, QDate()), Rundown::CopyMode::Replace) == 2);
+		CHECK(r.all().size() == before - 2 + 2 && nsig == 1);
+		CHECK(titles(r.itemsOnDay(wed.addDays(14))) == QStringList({"after"})); // outside the window: kept
+	}
+}
+
+static void testPlanningDst()
+{
+	std::printf("-- planning across DST\n");
+	// America/New_York: clocks go forward on Sunday 14 March 2027 and back on 7 November 2027.
+	const QTimeZone ny("America/New_York");
+	Rundown r(ny);
+	const QDate mon(2027, 3, 8); // block 8 to 14 March ends on the spring forward day
+	r.add(mk(r, mon, "20:00", 60, "evening"));
+	r.add(mk(r, QDate(2027, 3, 14), "23:30", 30, "late"));
+	CHECK(r.copyWeek(mon, {QDate(2027, 3, 15), QDate(2027, 3, 22)}, Rundown::CopyMode::Add) == 4);
+	const Item e1 = r.itemsOnDay(QDate(2027, 3, 15))[0];
+	CHECK(r.timeOf(e1.startMs) == QTime(20, 0));
+	// 8 March 20:00 is EST (UTC-5), 15 March 20:00 is EDT (UTC-4): the UTC gap is 7 days minus 1 hour
+	CHECK(e1.startMs - r.itemsOnDay(mon)[0].startMs == 7 * 24 * H - H);
+	CHECK(r.timeOf(r.itemsOnDay(QDate(2027, 3, 21))[0].startMs) == QTime(23, 30));
+	// A Replace of the block that holds the 23 hour day removes everything in it, nothing after it
+	r.add(mk(r, QDate(2027, 3, 14), "02:30", 30, "in the gap")); // does not exist on that day, resolved forward
+	r.add(mk(r, QDate(2027, 3, 29), "00:00", 30, "after block"));
+	CHECK(r.copyWeek(QDate(2027, 3, 15), {QDate(2027, 3, 8)}, Rundown::CopyMode::Replace) == 2);
+	CHECK(r.itemsOnDay(QDate(2027, 3, 8)).size() == 1 && r.itemsOnDay(QDate(2027, 3, 14)).size() == 1);
+	CHECK(r.itemsOnDay(QDate(2027, 3, 14))[0].title == "late");
+	// Month copy over the DST change keeps the clock time: 20 Feb (EST) to 20 March (EDT)
+	Rundown m(ny);
+	m.add(mk(m, QDate(2027, 2, 20), "20:00", 60, "show"));
+	CHECK(m.copyMonth(QDate(2027, 2, 1), {QDate(2027, 3, 1)}, MonthAlign::SameDates, Rundown::CopyMode::Add).copied == 1);
+	CHECK(m.timeOf(m.itemsOnDay(QDate(2027, 3, 20))[0].startMs) == QTime(20, 0));
+	// Repeat across the autumn change
+	Rundown f(ny);
+	f.add(mk(f, QDate(2027, 10, 31), "21:00", 30, "x"));
+	CHECK(f.copyDay(QDate(2027, 10, 31), Rundown::repeatDates(QDate(2027, 11, 1), 1, QDate(2027, 11, 9)), Rundown::CopyMode::Add) == 9);
+	CHECK(f.timeOf(f.itemsOnDay(QDate(2027, 11, 8))[0].startMs) == QTime(21, 0));
+	CHECK(f.summarize(QDate(2027, 11, 7), 5 * MIN).count == 1); // the 25 hour day still lists its item
+}
+
+// A busy channel: 6000 items over 200 days. What the calendar and the engine do on every refresh must stay quick.
+static void testScale()
+{
+	std::printf("-- scale\n");
+	Rundown r(QTimeZone("Africa/Lagos"));
+	const QDate first(2027, 1, 1);
+	QElapsedTimer t;
+	t.start();
+	for (int d = 0; d < 200; ++d)
+		for (int k = 0; k < 30; ++k) {
+			Item it = mk(r, first.addDays(d), "00:00", 48, "x");
+			it.startMs += qint64(k) * 48 * MIN;
+			it.id = QString("i%1-%2").arg(d).arg(k);
+			it.title = QString("item %1 %2").arg(d).arg(k);
+			r.add(it);
+		}
+	const qint64 build = t.elapsed();
+	t.restart();
+	for (int pass = 0; pass < 10; ++pass)
+		for (int i = 0; i < 42; ++i) { // one month grid, ten refreshes
+			(void)r.summarize(first.addDays(60 + i), 5 * MIN);
+			(void)r.itemsOnDay(first.addDays(60 + i));
+		}
+	const qint64 grid = t.elapsed();
+	t.restart();
+	CopyPreview pv;
+	r.copyMonth(QDate(2027, 2, 1), Rundown::monthTargets(QDate(2027, 2, 1), 3), MonthAlign::SameDates, Rundown::CopyMode::Replace, &pv);
+	const qint64 preview = t.elapsed();
+	std::printf("   6000 items: built in %lld ms, 10 month grids in %lld ms, a 3 month copy preview in %lld ms\n", (long long)build, (long long)grid, (long long)preview);
+	CHECK(r.all().size() == 6000);
+	CHECK(grid < 1500);
+	CHECK(preview < 1500);
+	CHECK(pv.writeItems > 0);
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -207,6 +554,13 @@ int main(int argc, char **argv)
 	testZone(QTimeZone::utc(), "UTC");
 	testZone(QTimeZone("America/New_York"), "America/New_York");
 	testDst();
+	testCorrupt();
+	testInOut();
+	testPlanning(QTimeZone("Africa/Lagos"), "Africa/Lagos");
+	testPlanning(QTimeZone::utc(), "UTC");
+	testPlanning(QTimeZone("America/New_York"), "America/New_York");
+	testPlanningDst();
+	testScale();
 	std::printf("OK unit %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

@@ -1,0 +1,185 @@
+# EVO TV Playout plugin: handover (8 December 2026)
+
+## What it does
+
+A native OBS Studio plugin (C++, Qt dock) that runs the EVO TV channel from a dated schedule set by
+hand inside OBS. It plays video files stored on the streaming PC, switches the program to a live OBS
+scene when a live block starts, plays a filler in gaps, resumes at the right point after Automation
+off/on or an OBS restart, and posts what is on air to `POST /api/internal/now-airing` (only while
+OBS is streaming). Operator guide: `README.md`.
+
+Model ownership: `Rundown` (src/rundown.*) owns the schedule. Dock, dialogs and engine go through it.
+`Settings` owns the config, `SecretStore` the DPAPI secret, `NowAiring` the report.
+
+## Branch and state
+
+Branch `feature/obs-playout-plugin`, remote `origin` (private Layott/evotv-obs-playout), PR #1 to dev. Nothing is merged. The
+backend copy of the rundown for the TV guide (G16) is not built (ABANDON in GATES.md).
+
+## Build
+
+```
+"C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe" --build build_x64 --config RelWithDebInfo
+```
+
+Output: `build_x64/RelWithDebInfo/evotv-playout.dll`. Built against libobs 31.1.1 and Qt 6.8.3
+(obs-deps), so one DLL targets OBS 32 and 33. No FFmpeg link (file lengths come from Windows Media
+Foundation, `src/media-probe.cpp`).
+
+## Install on the office PC
+
+Packaged on 8 December 2026 (inbox row 10): one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December
+2026/EVO TV Playout.zip` (release/ is not in git). Copy it to the PC, unzip, run the Setup, read `Install guide.html`.
+Rebuild: `node tools/package.mjs --rebuild` (needs Inno Setup 6, `winget install JRSoftware.InnoSetup`; the Microsoft
+VC++ runtime is downloaded once into installer/prereq and pinned by SHA-256 in installer/vc-redist.json).
+
+What is where: `installer/EVOTVPlayout.iss` (wizard pages, OBS and runtime and Media Foundation checks, uninstall
+keep-schedule question), `installer/install-guide.html` + `installer/guide-images` (the guide template),
+`installer/manual-install.*` (fallback), `tools/package.mjs` (one command), `tools/installer-test.mjs` (windowless
+install, upgrade, uninstall proof in a fake OBS folder), `tools/ui-press.ps1` and `tools/shot-window.ps1` (drive and
+photograph the installer without mouse clicks).
+
+Proven: install into a throwaway copy of the portable OBS 33.0.3 (loaded line in the log, dock opens), upgrade in place,
+uninstall keeping and deleting the schedule, OBS-running refusal, VC++ and Media Foundation detection (dry run, fake
+switches), OBS 32.1.2 detected from the registry. NOT run on this PC: the elevated install into C:\ProgramData (the
+brief forbids it; the same code path runs with the portable target), the real vc_redist installer, a Windows N machine,
+SmartScreen. The Setup is unsigned. Setup test switches: /DRYRUN=1 /FAKEVC=x.y.z /FAKENOMF=1 /FAKENOOBS=1, and
+/OBSDIR=folder for IT.
+
+## How to test
+
+- `node tools/check.mjs unit built dashes ui-rules branch obslog`: static checks.
+- Live proof in the portable OBS 33.0.3 (`_tools/obs-33.0.3-portable`, never the installed OBS):
+  `node tools/make-test-clips.mjs`, `node tools/prepare-live-test.mjs`,
+  `node tools/live-test.mjs main`, then `node tools/check.mjs takes black live nowairing secret`
+  (these read the NEWEST OBS log, so run them straight after `main`).
+  `node tools/live-test.mjs resume` then `node tools/check.mjs resume`.
+- The capture server (`tools/capture-server.mjs`, port 8089) stands in for EVO TV. The plugin's
+  address must point at it in tests, never at a real host.
+
+## Review findings fixed on 7 December 2026
+
+| Where | Fault | Fix |
+|---|---|---|
+| src/plugin-main.cpp load | An unreadable rundown left an empty schedule and the next save (or the exit save) overwrote the file and the `.bak` | `loadRundownSafely`: rename to `.corrupt-<time>`, load `.bak`, tell the operator; if it cannot be renamed, saving is off |
+| src/rundown.cpp fromJson | An item with a bad start became epoch 0 and loaded silently | The load fails instead, file kept |
+| src/playout-engine.cpp | Automation off at start: a layer saved visible kept playing | `quiesce()` hides and stops our three layers whenever automation is off (start, collection change); documented |
+| src/playout-engine.cpp | No handling of SCENE_COLLECTION_CHANGING: timers kept poking sources of the old collection | `suspend()` stops timers; `restart()` rebuilds |
+| src/playout-engine.cpp | Delayed lambdas (handover hide, preroll release) could fire after exit or during a swap | Guarded by `m_down` / `m_suspended` |
+| src/playout-engine.cpp | A player made visible while its scene was already active (cold start in Studio Mode, off/on in Studio Mode) stayed STOPPED: black, seek never landed | `ensurePlaying()` kicks a stopped player once it is 0.6 s past the take |
+| src/playout-engine.cpp | Editing title or length on air was never reported | Re-report when title, subtitle or length of the on-air item change |
+| src/now-airing.cpp | A retry could fire after the stream stopped | `attempt()` returns when not streaming |
+| src/playout-dock.cpp | Probe wait had no limit and a dropped folder became an item | 20 s limit, folders ignored on drop |
+| src/dialogs.cpp | An item could be saved with no file or scene | Dialog refuses, says why |
+| src/settings.cpp | Unparseable settings.json silently reset to defaults | Keep defaults, do not apply a bad parse |
+
+Reviewed and found sound: OBS refcounts (every `obs_get_source_by_name` is an `OBSSourceAutoRelease`,
+scene lists freed, scene created and released once), frontend calls all on the UI thread, secret never
+logged, midnight crossing (times are absolute UTC ms; a day lists items by start day), edit and delete
+while on air (key change retakes, deletion drops to filler), file missing at take time (filler, warning
+logged, "File missing" in the dock).
+
+## In and out points (7 December 2026)
+
+- `Item` has `inPointMs`, `outPointMs` (0 = to the end), `fileLengthMs`. The slot (`durationMs`) defaults
+  to out minus in. `playLenMs()`, `airEndMs()` (slot end or out point, whichever first) and
+  `filePositionAt(ms)` (in point plus time into the slot) live on `Item` and are the only place that
+  maths exists: the engine, the dock and the dialogs all call them. `onAirAt` and the boundaries use
+  `airEndMs()`, so an out point earlier than the slot end gives filler until the next boundary.
+- File version 2 (`"version": 2`); version 1 files load with in 0 and out 0; a newer version is refused
+  (the file is kept, see the corrupt rundown handling).
+- Engine: seeks to `filePositionAt(now)`. A paused seek is ignored by OBS, so the preroll seeks while
+  playing and pauses when the time reaches the in point (log "preroll at in point"). 3.5 s ahead for an
+  in point (0.9 s ahead for a cut back from a live scene). If the preroll misses, the take seeks as
+  before (the old resume path, within about 0.3 s).
+- Dialogs: `AddFilesDialog` returns `FileEntry` rows (path, file length, in, out) and the dock builds the
+  items from them (no nested event loop any more); `ItemDialog` has In, Out, "Airs ... to ..." and an
+  overlap warning. Rows recompute on every change.
+
+## Recovery, planning, calendar, clock, Studio Mode (8 December 2026)
+
+| Area | Where | Notes |
+|---|---|---|
+| Copy week, Copy month, Repeat until | `Rundown::copyWeek`, `copyMonth`, `repeatDates`, `weekTargets`, `monthTargets`, `mapMonth`; `CopyWeekDialog`, `CopyMonthDialog`, `CopyDialog` | Everything goes through one private `Plan` (clear, shift, commit) so a batch emits ONE `changed`. Month Replace empties the whole target month. Skipped days with items are returned in `CopyReport.skipped` and listed in the dialog and after the copy. |
+| Calendar | `src/calendar-view.*`, `Rundown::itemsInRange`, `Rundown::summarize`, `Settings::gapMinutes` | Custom painted cells, palette colours, no lines. Week = one row per day, month = 5 or 6 rows. Files are re-checked every 5 s. |
+| Recovery | `src/plugin-main.cpp` (`recoverStreamingTick`, STREAMING_STARTED/STOPPED/EXIT handlers), `Settings::wasStreaming`, `restartAfterCrash`, `startWithWindows` | `wasStreaming` is saved on STREAMING_STARTED and cleared on a clean STOPPED (not while recovering) and on EXIT. At load it is copied to `endedWhileStreaming`. |
+| Startup shortcut | `src/startup.*` | IShellLink in the per-user Startup folder. `EVOTV_STARTUP_DIR` and `EVOTV_STARTUP_DRYRUN=1` redirect it for tests. When the setting is off the plugin only removes its own named .lnk if it exists. |
+| Clock check | `src/clock-check.*` | HEAD to the API base, Date header, offset measured at the middle of the round trip against the middle of the header second, ignores replies slower than 3 s. |
+| Studio Mode | `PlayoutEngine::refreshProgramCopy`, `keepPreviewOffPlayout`, `switchProgramScene` | See README "Known limits". Source evidence: `.deps/obs-studio-31.1.1/frontend/widgets/OBSBasic_Transitions.cpp` lines 272 to 290 (`sceneDuplicationMode` makes `obs_scene_duplicate(..., OBS_SCENE_DUP_PRIVATE_REFS)`). |
+
+Wrong turns, kept so nobody repeats them:
+
+- First Studio Mode idea was "take the program directly with `obs_frontend_set_current_scene`". Not enough:
+  the cold start stayed black, because the copy is taken at the transition and the layer was shown later.
+  Reordering alone would still leave the second file invisible (copy frozen). The working fix re-sends the
+  scene after each layer change.
+- Searching the main window for the "Duplicate Scene" QAction found nothing: OBS builds that menu when
+  the Transition button's menu opens, and the setting is read into a member once at start. A plugin cannot
+  switch it at run time.
+- A test run started right after killing the previous OBS read a stale rundown: the old OBS writes the
+  rundown when it exits. Wait for the exit before writing a new rundown.
+- `windows-mcp` is shared: it answered USER_CONTROL and CONTROL_PREEMPTED while the owner or another agent
+  held the desktop, and a screenshot taken then showed other windows. Always `App switch` to OBS and check
+  the answer before a screenshot, region only; `ControlStatus release=true` then retry got control back.
+- The `unit` check names, the `resume` check now reads the newest OBS log only (it used to read all of
+  them, so one old failing run made it fail forever); `nowairing` ignores the HEAD clock-check requests.
+
+Proof tools: `tools/recovery-test.mjs stop|crash`, `tools/small-tests.mjs clock|startup|streak`,
+`tools/studio-test.mjs`, `tools/studio-extra.mjs`, `tools/seed-calendar.mjs` + `tools/ui-launch.mjs`. The
+recovery and Studio Mode ones use obs-websocket of the portable OBS only, through `tools/portable-ws.mjs`:
+it writes the portable config with a fresh random password (auth on) before OBS starts and switches the
+server off again when the test ends, on exit and on Ctrl+C. Review of 8 December 2026: the first version
+had left it ON with NO password in the portable config (found and switched off); `node tools/check.mjs
+websocket-off` now fails while it is on and fails if any shipped file (src, data, install script) or the
+operator part of the README mentions it. The websocket is a test aid and is never to be enabled on the
+streaming PC.
+
+## Review of rows 4 to 8 (8 December 2026, reviewer session)
+
+Findings and fixes are in the PR #1 comment. Short list: crash loop guard (`Settings::crashStreak`, 3
+restarts in a row that did not stay up 10 minutes, then it stops and says so); the startup shortcut only
+carries `--startstreaming` while Automation is on (and is rewritten when Automation changes); every copy
+that removes or writes 100 items or more is counted first (`CopyPreview`, no change made) and confirmed;
+Edit refuses In at or after Out, Add files refuses Out past the end and In at or after Out; Edit re-reads
+the file length; the engine measures the file on air once per take and corrects a stale stored length;
+clock check only for http and https; calendar file checks only while the tab is showing;
+`Rundown::add` inserts in place (6000 adds took 4.3 s, now 70 ms); stale 1.5 s timers after a scene
+collection swap no longer decrement the new sources.
+
+Not proven (see also the review section above): the Startup shortcut was never written to the real Startup folder; the clock check was only run
+against local servers; Studio Mode with Duplicate Scene switched off by the operator, the T-bar, and
+switching Studio Mode on while Automation runs; Copy month applied through the UI (previewed only; unit
+tested); Previous and Next in the calendar in its final layout; OBS 32; a real power cut.
+
+## Known limits
+
+- OBS 32 load is untested (built against 31.1.1 so it should load; only 33.0.3 was run).
+- Studio Mode: fixed, see the section above and README. With a Fade transition the program fades playout to playout at every take; use Cut.
+- Drag and drop from Explorer was not driven (needs a real Explorer window); the drop handler is plain
+  Qt and the same add-files path is walked via the dialog.
+- At OBS exit the collection may already be saved before the plugin hides its layers; start() and
+  `quiesce()` hide them again at the next start.
+- The backend copy of the rundown for the TV guide (G16) is not built.
+
+## Files to know
+
+`src/rundown.*` model and persistence, `src/playout-engine.*` clock and takes, `src/playout-dock.*`
+and `src/dialogs.*` UI, `src/now-airing.*` report, `src/secret-store.*` DPAPI, `tools/check.mjs` the
+gate checker, `GATES.md`, `tasks/work-log.md`.
+
+## Package review (8 December 2026, reviewer session)
+
+Zip reviewed: Revision 1, 8 December 2026 (first build 39,136,321 bytes). Rebuilt in place (never sent): 39,125,378 bytes, SHA-256 0A1EB140650472B5843298E6F29E155A6DC53DB7D13192F5137B091505D1D560.
+
+Found and fixed:
+- `installer/guide-images/setup-ready.png` and `uninstall-keep.png` showed a developer user folder path. Retaken against a neutral `C:\OBS` test folder.
+- `evotv-playout.dll` carried the build machine folder in its debug path. CMakeLists.txt now links with `/PDBALTPATH:%_PDB%`.
+- `Read me first.txt` step 1 said "copy this whole folder"; it is a zip. Now says to keep the folder unzipped and not to run Setup inside the zip window.
+- `tools/package.mjs` could not find cmake when it was not on PATH (the probe called a helper that exits on failure); fixed.
+- `tools/check.mjs package` now fails on a user path, owner name or build folder inside any file of the zip (proven both ways).
+
+Proven by hand: the real Setup wizard (every page) into a clean OBS 33.0.3 copy, plugin loaded and dock opened from Docks; upgrade left the schedule files byte identical; uninstall keep and delete paths; Start menu entry and uninstall key removed; VC++ boundary (14.50.35718 installs, 14.50.35719 and newer skip); manual install from a path with spaces, refuses a folder with no OBS; guide has zero requests over file://, no border or shadow, no horizontal scroll at 390 px; vc_redist is Microsoft signed 14.52.37029 and matches the pin.
+
+Incident: while testing the VC++ boundary from Git Bash, the path conversion turned `/DRYRUN=1` into a file path, so Setup ran the real vc_redist once on the reviewer's own PC (a PC that already had 14.50; it now has Microsoft's 14.52.37029, backward compatible). Test switches must be run with `MSYS_NO_PATHCONV=1`. Lesson: never pass `/SWITCH` arguments through Git Bash without it.
+
+Not run: elevated ProgramData install (needs UAC; the Setup self-elevates, `PrivilegesRequired=admin` with `commandline` override, default folder confirmed on the page and in the code), Windows N, a clean PC with no VC++ runtime (a 14.40 PC was only simulated by the dry run), SmartScreen (Setup is unsigned).

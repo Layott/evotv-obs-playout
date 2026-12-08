@@ -48,6 +48,8 @@ void NowAiring::resend()
 
 void NowAiring::attempt()
 {
+	if (!obs_frontend_streaming_active())
+		return; // a retry that fires after the stream stopped is dropped; the next stream resends
 	const QString secret = m_settings->secret();
 	QString base = m_settings->apiBase.trimmed();
 	while (base.endsWith('/'))
