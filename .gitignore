@@ -11,6 +11,7 @@
 !/tasks
 !/tools
 !/docs
+!/installer
 !GATES.md
 !.clang-format
 !.gersemirc
@@ -20,6 +21,10 @@
 !CMakePresets.json
 !LICENSE
 !README.md
+
+# Built packages and the downloaded Microsoft runtime
+/release/
+/installer/prereq/
 
 # Exclude lock files
 *.lock.json

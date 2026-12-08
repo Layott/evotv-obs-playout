@@ -2,11 +2,14 @@
 // Gate checks for the EVO TV Playout plugin. Usage: node tools/check.mjs <name> [more names]
 // Names: branch built unit dashes obslog takes black live resume inout nowairing secret ui-rules
 //        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
+//        package guide installer   (the packaging gates, G32 to G34)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { standaloneProblems } from "./standalone.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OBS = process.env.OBS_PORTABLE || resolve(ROOT, "..", "_tools", "obs-33.0.3-portable");
@@ -109,6 +112,52 @@ const checks = {
 		const r = spawnSync(UNIT, [], { encoding: "utf8" });
 		const m = /OK unit (\d+) passed, 0 failed/.exec(r.stdout || "");
 		if (r.status !== 0 || !m) return fail("unit tests failed:\n" + r.stdout + r.stderr);
+		console.log(m[0]);
+	},
+
+	package() {
+		const ver = JSON.parse(readFileSync(join(ROOT, "buildspec.json"), "utf8")).version;
+		const zip = join(ROOT, "release", "EVO TV Playout 7 December 2026", "Revision 1, 8 December 2026", "EVO TV Playout.zip");
+		if (!existsSync(zip)) return fail("zip missing: " + zip + " (run node tools/package.mjs)");
+		const tar = join(process.env.SystemRoot || "C:/Windows", "System32", "tar.exe");
+		const list = execFileSync(tar, ["-tf", zip], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+		const need = ["EVO TV Playout Setup " + ver + ".exe", "Install guide.html", "Read me first.txt", "Manual install/evotv-playout.dll", "Manual install/install.ps1",
+			"Manual install/Install manually.cmd", "Manual install/data/locale/en-US.ini", "Manual install/Prerequisites/vc_redist.x64.exe", "Manual install/LICENSE.txt"];
+		const missing = need.filter((n) => !list.includes("EVO TV Playout/" + n));
+		if (missing.length) return fail("zip lacks: " + missing.join(", "));
+		const size = statSync(zip).size;
+		if (size < 20e6) return fail("zip is only " + size + " bytes, the Setup with the runtime should make it far larger");
+		const setupOut = join(ROOT, "_test", "package-build", "setup", "EVO TV Playout Setup " + ver + ".exe");
+		const tmp = join(ROOT, "_test", "zip-verify");
+		rmSync(tmp, { recursive: true, force: true });
+		mkdirSync(tmp, { recursive: true });
+		execFileSync(tar, ["-xf", zip, "-C", tmp]);
+		const same = (a, b) => createHash("sha256").update(readFileSync(a)).digest("hex") === createHash("sha256").update(readFileSync(b)).digest("hex");
+		if (!same(join(tmp, "EVO TV Playout", "Manual install", "evotv-playout.dll"), DLL)) return fail("the dll in the zip is not the built dll");
+		if (existsSync(setupOut) && !same(join(tmp, "EVO TV Playout", "EVO TV Playout Setup " + ver + ".exe"), setupOut)) return fail("the Setup in the zip is not the one just built");
+		const rd = readFileSync(join(tmp, "EVO TV Playout", "Read me first.txt"), "utf8").split(/\r?\n/).filter(Boolean);
+		if (rd.length !== 5) return fail("Read me first.txt should have five lines, has " + rd.length);
+		console.log("OK package " + size + " bytes " + createHash("sha256").update(readFileSync(zip)).digest("hex").toUpperCase());
+	},
+	guide() {
+		const tmp = join(ROOT, "_test", "zip-verify", "EVO TV Playout", "Install guide.html");
+		if (!existsSync(tmp)) return fail("run check package first (it unpacks the zip)");
+		const html = readFileSync(tmp, "utf8");
+		const bad = standaloneProblems(html);
+		if (bad.length) return fail("not standalone: " + bad.join(" | "));
+		if (DASH.test(html)) return fail("em or en dash in the guide");
+		const css = (html.match(/<style>([\s\S]*?)<\/style>/i) || ["", ""])[1];
+		if (/(^|[\s;{])(border(-(top|bottom|left|right))?|outline|box-shadow|text-shadow)\s*:/i.test(css)) return fail("border, shadow or outline in the guide CSS");
+		const need = ["Windows protected your PC", "More info", "Run anyway", "Failed to load module", "Media Feature Pack", "West Central Africa", "Set time automatically", "Uninstall", "Manual install", "evotv-playout] loaded"];
+		const missing = need.filter((n) => !html.includes(n));
+		if (missing.length) return fail("guide lacks: " + missing.join(", "));
+		console.log("OK guide standalone " + html.length + " bytes");
+	},
+	installer() {
+		const r = spawnSync("node", [join(ROOT, "tools", "installer-test.mjs")], { encoding: "utf8", timeout: 150000 });
+		const out = (r.stdout || "") + (r.stderr || "");
+		const m = out.match(/OK installer[^\r\n]*/);
+		if (!m) return fail(out.trim().split(/\r?\n/).join(" | ") || "installer test gave no output");
 		console.log(m[0]);
 	},
 	dashes() {

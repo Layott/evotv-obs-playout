@@ -147,4 +147,19 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
   EXPECT: /OK studio-extra/
   EVIDENCE: OK studio-extra 11 steps (websocket): Studio Mode on while automation runs keeps the playout scene on program and parks the preview, T-bar halfway and back changes nothing, selecting the playout scene in the preview is moved away, no black frames. Pressed in the UI: automation on + Studio Mode: preview stays on Test Live (docs/screenshots/56); automation off: selecting the playout scene in the preview is left alone (57). NOT proven: a real mouse drag of the T-bar (a full pull through obs-websocket left program unchanged)
 
+- [x] G32: One zip holds Setup, Install guide, Read me first (five lines) and the Manual install folder; the dll and Setup in it are the ones just built
+  CHECK: node tools/check.mjs package
+  EXPECT: /OK package \d+ bytes/
+  EVIDENCE: OK package 39136321 bytes (sha256 in the work log and the report)
+
+- [x] G33: Install guide.html stands alone (no src, href, url() or import leaving the file except plain anchors to obsproject.com and Microsoft), no dash, no border or glow, covers SmartScreen, log, N edition, time zone, uninstall
+  CHECK: node tools/check.mjs guide
+  EXPECT: OK guide standalone
+  EVIDENCE: OK guide standalone; opened over file:// in headless Chrome with a net log: no request to the guide's links or any host it names (only the browser's own update traffic); desktop and 390 px screenshots read
+
+- [x] G34: Setup works against a fake OBS folder: refuses while obs64.exe runs, dry-runs the VC++ step, installs, upgrades, uninstalls, keeps the schedule, leaves no registry entry
+  CHECK: node tools/check.mjs installer
+  EXPECT: OK installer
+  EVIDENCE: OK installer; proven both ways (with a wrong expected dll hash it prints FAIL). Also hand-driven in the portable OBS 33.0.3 copy: loaded line, dock, uninstall keep and delete (docs/screenshots/installer-01 to 16). NOT run: elevated ProgramData install, real VC++ install, Windows N, SmartScreen
+
 ABANDON: G16 backend copy of the rundown is outside this plugin brief, not started

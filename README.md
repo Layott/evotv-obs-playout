@@ -9,11 +9,19 @@ loads on OBS 32 and 33.
 
 ## Install
 
-1. Build: `cmake --build build_x64 --config RelWithDebInfo` (see the build notes below).
-2. Close OBS, then run `powershell -File tools\install.ps1`. It copies the plugin to
-   `C:\ProgramData\obs-studio\plugins\evotv-playout\` (bin\64bit and data), which OBS 32 and 33 both read.
-   For a portable OBS add `-Target <obs folder>`.
-3. Start OBS. Open `Docks > EVO TV Playout` once. The dock stays after that.
+Hand the streaming PC the one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December 2026/EVO TV Playout.zip`.
+Unzip, close OBS, double-click `EVO TV Playout Setup 0.1.0.exe`, follow the steps; `Install guide.html` explains every
+screen, the first-run settings and troubleshooting. Setup checks OBS (and its version), that OBS is closed, the Microsoft
+Visual C++ runtime (installs it quietly when older than 14.50.35719) and Windows Media Foundation, installs the plugin
+for OBS 32 and 33 (or into a portable or custom OBS folder), keeps the schedule on upgrade and uninstall, and registers
+an uninstaller in Apps and Features. The `Manual install` folder in the zip is the fallback.
+
+Rebuild the zip with one command: `node tools/package.mjs` (rebuilds the DLL, compiles installer/EVOTVPlayout.iss with
+Inno Setup 6, builds the guide, writes the zip; `--rebuild` overwrites a revision that was never sent, `--revision N
+--note "date"` makes the next one). Checks: `node tools/check.mjs package guide installer`.
+
+Developer install without Setup: `powershell -File tools\install.ps1` (add `-Target <obs folder>` for a portable OBS).
+Start OBS and open `Docks > EVO TV Playout` once, the dock stays after that.
 
 ## The dock
 

@@ -28,15 +28,23 @@ Foundation, `src/media-probe.cpp`).
 
 ## Install on the office PC
 
-1. Close OBS.
-2. `powershell -File tools\install.ps1` (copies to
-   `C:\ProgramData\obs-studio\plugins\evotv-playout\bin\64bit` and `...\data`).
-3. Start OBS, `Docks > EVO TV Playout`, open Settings: filler video, stream id, playout secret, EVO TV
-   address. Reporting only runs while streaming.
-4. Put overlays ABOVE the three "EVO TV ..." sources in the "EVO TV Playout" scene.
+Packaged on 8 December 2026 (inbox row 10): one zip, `release/EVO TV Playout 7 December 2026/Revision 1, 8 December
+2026/EVO TV Playout.zip` (release/ is not in git). Copy it to the PC, unzip, run the Setup, read `Install guide.html`.
+Rebuild: `node tools/package.mjs --rebuild` (needs Inno Setup 6, `winget install JRSoftware.InnoSetup`; the Microsoft
+VC++ runtime is downloaded once into installer/prereq and pinned by SHA-256 in installer/vc-redist.json).
 
-The default ProgramData path was never exercised in testing (the brief forbade touching it);
-`install.ps1 -Target <portable OBS folder>` was.
+What is where: `installer/EVOTVPlayout.iss` (wizard pages, OBS and runtime and Media Foundation checks, uninstall
+keep-schedule question), `installer/install-guide.html` + `installer/guide-images` (the guide template),
+`installer/manual-install.*` (fallback), `tools/package.mjs` (one command), `tools/installer-test.mjs` (windowless
+install, upgrade, uninstall proof in a fake OBS folder), `tools/ui-press.ps1` and `tools/shot-window.ps1` (drive and
+photograph the installer without mouse clicks).
+
+Proven: install into a throwaway copy of the portable OBS 33.0.3 (loaded line in the log, dock opens), upgrade in place,
+uninstall keeping and deleting the schedule, OBS-running refusal, VC++ and Media Foundation detection (dry run, fake
+switches), OBS 32.1.2 detected from the registry. NOT run on this PC: the elevated install into C:\ProgramData (the
+brief forbids it; the same code path runs with the portable target), the real vc_redist installer, a Windows N machine,
+SmartScreen. The Setup is unsigned. Setup test switches: /DRYRUN=1 /FAKEVC=x.y.z /FAKENOMF=1 /FAKENOOBS=1, and
+/OBSDIR=folder for IT.
 
 ## How to test
 

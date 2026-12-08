@@ -1,0 +1,31 @@
+What this installs
+
+EVO TV Playout is a plugin for OBS Studio. It runs the EVO TV channel from a schedule you set by hand inside OBS: it plays video files stored on this PC, switches to a live OBS scene when a live block starts, and plays a filler video in the gaps.
+
+Setup puts these things on this PC:
+
+1. The plugin itself (evotv-playout.dll, about 400 KB) and its language file.
+   Normal OBS: C:\ProgramData\obs-studio\plugins\evotv-playout
+   Another OBS folder (for example a portable copy): the obs-plugins and data folders inside that OBS folder.
+
+2. Microsoft Visual C++ Redistributable 2015 to 2026 (x64), but only when this PC has an older one or none. It is the official Microsoft installer, run quietly, and it can ask for a restart. The plugin cannot start without it.
+
+3. An uninstaller, listed in Settings > Apps > Installed apps as EVO TV Playout, and an Install guide shortcut in the Start menu.
+
+Setup also checks, and changes nothing about:
+
+- that OBS Studio is installed (version 30 or newer; made for 32 and 33)
+- that OBS is closed
+- that Windows Media Foundation is present (the plugin reads video lengths with it; Windows N editions need the free Media Feature Pack)
+
+What Setup never touches:
+
+- your schedule and settings, kept in %APPDATA%\obs-studio\plugin_config\evotv-playout (or the config folder of a portable OBS). Updating or removing the plugin leaves them in place.
+- your OBS profiles, scenes and stream key.
+- the Windows Startup folder, the clock or any Windows setting.
+
+Setup needs administrator permission once, because the plugin folder under C:\ProgramData belongs to all users. Windows will ask you to confirm.
+
+The plugin only talks to the internet when you enter an EVO TV address in its Settings: it then reports what is on air and checks that the PC clock is right. Nothing is sent otherwise.
+
+The plugin is free software under the GNU General Public License version 2, shown on the previous page.
