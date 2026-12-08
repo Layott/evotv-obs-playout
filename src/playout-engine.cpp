@@ -412,7 +412,7 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 		m_seek.active = false;
 	}
 	m_repSig = item.title + "|" + item.subtitle + "|" + QString::number(item.durationMs);
-	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
+	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs, item.id, item.kind == Item::Live);
 }
 
 void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason)
@@ -455,7 +455,7 @@ void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason
 	     item.id.toUtf8().constData(), reason.toUtf8().constData(), ll(sc), ll(now), ll(now - sc),
 	     ll(std::max<qint64>(0, now - item.startMs)), u8(item.title, h2));
 	m_repSig = item.title + "|" + item.subtitle + "|" + QString::number(item.durationMs);
-	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs);
+	m_now->report(item.title, item.subtitle, item.startMs, item.durationMs, item.id, item.kind == Item::Live);
 }
 
 void PlayoutEngine::takeFor(const std::optional<Item> &cur, qint64 now)
@@ -496,7 +496,7 @@ void PlayoutEngine::tick()
 		   m_repSig != cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs)) {
 		// The operator edited the title or length of what is on air: tell EVO TV.
 		m_repSig = cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs);
-		m_now->report(cur->title, cur->subtitle, cur->startMs, cur->durationMs);
+		m_now->report(cur->title, cur->subtitle, cur->startMs, cur->durationMs, cur->id, cur->kind == Item::Live);
 	} else if (m_mode == Mode::File && !m_seek.active && now - m_takeAt > 1000 && m_onLayer != LayerNone) {
 		// A file that ends before its slot: filler until the next boundary.
 		obs_media_state st = OBS_MEDIA_STATE_NONE;

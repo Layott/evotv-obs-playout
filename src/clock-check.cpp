@@ -39,7 +39,7 @@ QString ClockCheck::message(qint64 offsetMs)
 
 void ClockCheck::checkNow()
 {
-	QString base = m_settings->apiBase.trimmed();
+	QString base = m_settings->clockBase();
 	while (base.endsWith('/'))
 		base.chop(1);
 	if (base.isEmpty() || m_busy) { // no address configured: skip quietly
