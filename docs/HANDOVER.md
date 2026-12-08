@@ -288,7 +288,7 @@ Not proven: the dock and Settings dialog by eye with phase 2 data (the owner was
 portable OBS is closed and opening it needs clicks); the office PC and its real library; a real evotv.co key (production
 was never written to); more than a few hundred files; OBS 32.
 
-Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,349,461 bytes,
-SHA-256 C8FC878C453A3139AC83ED15CDBDB1DEFC02A0E7CD4508ABADF1E1C1077D989C (v0.3.0; rebuilt if the review changes code).
+Package: `release/EVO TV Playout 7 December 2026/Revision 3, 8 December 2026/EVO TV Playout.zip`, 39,358,010 bytes,
+SHA-256 6A4C6346780462EA653B4A226311A96AFB5AB8554D7BB6AB2A5CCC6D9BA5168A (v0.3.0, after the review fixes).
 Shipping order: backend `fix/playout-phase2-followups` to production first (the editor crash), then the plugin PR, then
 the release with this zip. Both need the owner's word.

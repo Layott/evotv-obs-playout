@@ -209,7 +209,7 @@ ABANDON: G16 backend copy of the rundown is outside this plugin brief, not start
 - [x] G43: Sync unit tests pass (file ids, relative paths, library payload, merge by latest change, ties keep the website, tombstones both ways, outbox, cursor paging, refusals, state round trip)
   CHECK: node tools/check.mjs sync
   EXPECT: /OK sync \d+ passed, 0 failed/
-  EVIDENCE: OK sync 163 passed, 0 failed (155 as found; 8 new for the stoppable scan and the state prune, proven both ways: with the stop check and the prune removed the run printed 4 FAIL lines)
+  EVIDENCE: OK sync 188 passed, 0 failed (25 more for the review fixes, proven both ways: 6 FAIL lines on the old code). Before the review: 163 (155 as found; 8 new for the stoppable scan and the state prune, proven both ways: with the stop check and the prune removed the run printed 4 FAIL lines)
 
 - [x] G44: Live against the mock site in the portable OBS 33.0.3: library of 3 files (names and ids only), a plugin programme pushed with its file id, a tombstone sent, website programmes pulled and aired (right file by colour, filler for a missing file, live scene switched)
   CHECK: node tools/check.mjs sync-live
@@ -237,15 +237,15 @@ ABANDON: G16 backend copy of the rundown is outside this plugin brief, not start
 - [x] G49: Every earlier check still passes on the final DLL (unit, publish, contract, dashes, ui-rules, built, obslog)
   CHECK: node tools/check.mjs built unit publish sync contract dashes ui-rules
   EXPECT: OK
-  EVIDENCE: exit 0 on the final DLL: OK built | OK unit 606 passed, 0 failed | OK publish 147 passed, 0 failed | OK sync 163 passed, 0 failed | OK contract identical to the shared copy | OK no dashes | OK ui rules | OK loaded in 33.0.3
+  EVIDENCE: exit 0 on the final DLL (after the review fixes, in one run with sync-live, sync-privacy, sync-real, exit-scan, package, guide, installer): OK built | OK unit 606 passed, 0 failed | OK publish 147 passed, 0 failed | OK sync 188 passed, 0 failed | OK contract identical to the shared copy | OK no dashes | OK ui rules | OK loaded in 33.0.3
 
-- [ ] G50: Version 0.3.0, README, Install guide, docs/HANDOVER.md, docs/PLAYOUT-API.md (contract copy current), tasks/work-log.md and tasks/inbox.md say what phase 2 does and what is not proven; installer package Revision 3 built and checked
+- [x] G50: Version 0.3.0, README, Install guide, docs/HANDOVER.md, docs/PLAYOUT-API.md (contract copy current), tasks/work-log.md and tasks/inbox.md say what phase 2 does and what is not proven; installer package Revision 3 built and checked
   CHECK: node tools/check.mjs package guide contract
   EXPECT: OK package
-  EVIDENCE: pending
+  EVIDENCE: OK package 39358010 bytes 6A4C6346780462EA653B4A226311A96AFB5AB8554D7BB6AB2A5CCC6D9BA5168A | OK guide standalone 198111 bytes | OK installer (OBS-running refusal, VC++ dry run, install, upgrade, uninstall, schedule kept) | OK contract identical to the shared copy. The dll in the zip is byte for byte the one every live check ran on (sha256 977b630483be49cf...). README "Media list and two-way sync", Install guide step 2, HANDOVER "Phase 2", work log row, inbox 13 and 14 written
 
-- [ ] G51: A second reviewer (separate agent, fresh eyes) read the phase 2 diff; every real finding fixed or answered
-  EVIDENCE: pending
+- [x] G51: A second reviewer (separate agent, fresh eyes) read the phase 2 diff; every real finding fixed or answered
+  EVIDENCE: Sonnet reviewer (read-only, owner's standing approval of 7 December 2026) read the plugin diff 56198cd..HEAD and the backend diff c129c55..fix/playout-phase2-followups; 8 findings. Fixed in 4af8863: (1) live block pushed before its scene reached the website was refused for good (push now waits for the media list, a new list clears refusals); (2) refused chunk went one request per change (now halved, splitChunk); (3) failed probe cached as 0 (not cached now); (4) a programme moved out of the window by the website kept airing at its old time (reconcileFullPull), and an edit into the past was never sent (pendingChanges); (5) state could be saved before the schedule (schedule flushed first when changed); (7) a profile folder label sent the user name (now "Shared folder"); (8) unsendable programmes were skipped in silence (now counted in the dock line). (6) clock skew: answered by the dock's existing clock warning against the same destination, documented in README. Backend fixes judged correct, no other torn reader, no other empty-param caller. 25 new unit checks (sync 188), proven both ways (6 FAIL lines on the old code). Live checks rerun on the fixed DLL: sync-live, sync-privacy, sync-real 21 of 21, exit-scan all OK
 
 - [ ] G52: Pushed to feature/two-way-sync and a PR to dev opened; merge and release only on the owner's word
   EVIDENCE: pending
