@@ -69,6 +69,11 @@ if(WIN32)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE mfplat mfreadwrite mfuuid ole32 crypt32 propsys shell32 uuid)
 endif()
 
+# Keep the build machine's folder out of the shipped dll (the debug path it carries); the dll only records the pdb name.
+if(MSVC)
+  target_link_options(${CMAKE_PROJECT_NAME} PRIVATE /PDBALTPATH:%_PDB%)
+endif()
+
 # Unit tests: a plain executable with its own asserts (Qt Test is not in the deps).
 enable_testing()
 add_executable(rundown-tests tests/rundown-tests.cpp src/rundown.cpp src/rundown.hpp)

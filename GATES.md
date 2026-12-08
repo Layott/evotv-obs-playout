@@ -150,7 +150,7 @@ inside OBS (copy day, copy time range), playing files on the streaming PC, prove
 - [x] G32: One zip holds Setup, Install guide, Read me first (five lines) and the Manual install folder; the dll and Setup in it are the ones just built
   CHECK: node tools/check.mjs package
   EXPECT: /OK package \d+ bytes/
-  EVIDENCE: OK package 39136321 bytes (sha256 in the work log and the report)
+  EVIDENCE: OK package 39125378 bytes 0A1EB140650472B5843298E6F29E155A6DC53DB7D13192F5137B091505D1D560 (rebuilt after the 8 December package review; the check now also fails on any user path, owner name or build folder inside the zip, proven: it failed on the first zip because the dll carried the build folder)
 
 - [x] G33: Install guide.html stands alone (no src, href, url() or import leaving the file except plain anchors to obsproject.com and Microsoft), no dash, no border or glow, covers SmartScreen, log, N edition, time zone, uninstall
   CHECK: node tools/check.mjs guide

@@ -48,7 +48,7 @@ if (!flag("skip-build")) {
 		"cmake",
 		"C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
 		"C:/Program Files/CMake/bin/cmake.exe",
-	].find((c) => c === "cmake" ? run("cmake", ["--version"]).status === 0 : existsSync(c));
+	].find((c) => c === "cmake" ? spawnSync("cmake", ["--version"]).status === 0 : existsSync(c));
 	if (!cmake) fail("cmake not found (Visual Studio Build Tools ship one, see docs/HANDOVER.md)");
 	console.log("building the plugin ...");
 	const b = run(cmake, ["--build", "build_x64", "--config", "RelWithDebInfo"], { cwd: ROOT, stdio: "inherit" });
@@ -139,7 +139,7 @@ const copyTree = (from, to) => {
 copyTree(join(ROOT, "data"), join(stage, "Manual install", "data"));
 const readme = [
 	`EVO TV Playout ${version}: plugin for OBS Studio 32 and 33 (Windows 10 or 11, 64-bit).`,
-	`1. Copy this whole folder to the streaming PC and close OBS Studio.`,
+	`1. Close OBS Studio, also the small icon near the clock. Keep this folder unzipped (do not run Setup from inside the zip window).`,
 	`2. Double-click "${SETUP_NAME}" and follow the steps. Windows may say "Windows protected your PC": click More info, then Run anyway.`,
 	`3. Open "Install guide.html" for every screen explained, the first-run settings and what to do when something goes wrong.`,
 	`4. Setup not working? The "Manual install" folder has the plain files and a one-click fallback.`,

@@ -166,3 +166,20 @@ tested); Previous and Next in the calendar in its final layout; OBS 32; a real p
 `src/rundown.*` model and persistence, `src/playout-engine.*` clock and takes, `src/playout-dock.*`
 and `src/dialogs.*` UI, `src/now-airing.*` report, `src/secret-store.*` DPAPI, `tools/check.mjs` the
 gate checker, `GATES.md`, `tasks/work-log.md`.
+
+## Package review (8 December 2026, reviewer session)
+
+Zip reviewed: Revision 1, 8 December 2026 (first build 39,136,321 bytes). Rebuilt in place (never sent): 39,125,378 bytes, SHA-256 0A1EB140650472B5843298E6F29E155A6DC53DB7D13192F5137B091505D1D560.
+
+Found and fixed:
+- `installer/guide-images/setup-ready.png` and `uninstall-keep.png` showed a developer user folder path. Retaken against a neutral `C:\OBS` test folder.
+- `evotv-playout.dll` carried the build machine folder in its debug path. CMakeLists.txt now links with `/PDBALTPATH:%_PDB%`.
+- `Read me first.txt` step 1 said "copy this whole folder"; it is a zip. Now says to keep the folder unzipped and not to run Setup inside the zip window.
+- `tools/package.mjs` could not find cmake when it was not on PATH (the probe called a helper that exits on failure); fixed.
+- `tools/check.mjs package` now fails on a user path, owner name or build folder inside any file of the zip (proven both ways).
+
+Proven by hand: the real Setup wizard (every page) into a clean OBS 33.0.3 copy, plugin loaded and dock opened from Docks; upgrade left the schedule files byte identical; uninstall keep and delete paths; Start menu entry and uninstall key removed; VC++ boundary (14.50.35718 installs, 14.50.35719 and newer skip); manual install from a path with spaces, refuses a folder with no OBS; guide has zero requests over file://, no border or shadow, no horizontal scroll at 390 px; vc_redist is Microsoft signed 14.52.37029 and matches the pin.
+
+Incident: while testing the VC++ boundary from Git Bash, the path conversion turned `/DRYRUN=1` into a file path, so Setup ran the real vc_redist once on the reviewer's own PC (a PC that already had 14.50; it now has Microsoft's 14.52.37029, backward compatible). Test switches must be run with `MSYS_NO_PATHCONV=1`. Lesson: never pass `/SWITCH` arguments through Git Bash without it.
+
+Not run: elevated ProgramData install (needs UAC; the Setup self-elevates, `PrivilegesRequired=admin` with `commandline` override, default folder confirmed on the page and in the code), Windows N, a clean PC with no VC++ runtime (a 14.40 PC was only simulated by the dry run), SmartScreen (Setup is unsigned).

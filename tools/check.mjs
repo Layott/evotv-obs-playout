@@ -137,6 +137,18 @@ const checks = {
 		if (existsSync(setupOut) && !same(join(tmp, "EVO TV Playout", "EVO TV Playout Setup " + ver + ".exe"), setupOut)) return fail("the Setup in the zip is not the one just built");
 		const rd = readFileSync(join(tmp, "EVO TV Playout", "Read me first.txt"), "utf8").split(/\r?\n/).filter(Boolean);
 		if (rd.length !== 5) return fail("Read me first.txt should have five lines, has " + rd.length);
+		// Nothing from the build machine may ride along: no user folder path or owner name in any file the recipient reads (text files, the dll).
+		const LEAK = /[A-Za-z]:\\Users\\|sweez|\\LAYO\\|GAMEEVO/i;
+		const leaks = [];
+		const walk = (d) => {
+			for (const e of readdirSync(d, { withFileTypes: true })) {
+				const f = join(d, e.name);
+				if (e.isDirectory()) walk(f);
+				else if (!/\.exe$/i.test(e.name) && LEAK.test(readFileSync(f).toString("latin1"))) leaks.push(f.slice(tmp.length + 1));
+			}
+		};
+		walk(join(tmp, "EVO TV Playout"));
+		if (leaks.length) return fail("build machine paths or names inside the zip: " + leaks.join(", "));
 		console.log("OK package " + size + " bytes " + createHash("sha256").update(readFileSync(zip)).digest("hex").toUpperCase());
 	},
 	guide() {
