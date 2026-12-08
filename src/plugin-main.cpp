@@ -8,7 +8,9 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QCoreApplication>
 #include <QFileInfo>
+#include <QSslSocket>
 #include <QMessageBox>
 #include <QTimer>
 
@@ -280,8 +282,25 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 }
 } // namespace
 
+// OBS ships Qt without its TLS plugins (OBS's own downloads use libcurl), so Qt networking had no TLS backend and every
+// https request failed with "TLS initialization failed" (seen 8 December 2026 on the first real https://api.evotv.co
+// connection; every earlier test ran over plain http to a local server). The plugin carries Qt's Windows backend
+// (qschannelbackend.dll from obs-deps-qt6-2025-07-11, the Qt that OBS is built with) in its data folder under
+// qt-plugins/tls, and adds that folder to Qt's plugin path before any network use.
+static void addTlsBackend()
+{
+	if (char *dir = obs_module_file("qt-plugins")) {
+		QCoreApplication::addLibraryPath(QString::fromUtf8(dir));
+		bfree(dir);
+	}
+	const QStringList backends = QSslSocket::availableBackends();
+	blog(QSslSocket::supportsSsl() ? LOG_INFO : LOG_WARNING, "[evotv-playout] tls backends=%s active=%s supports=%d",
+	     backends.join(",").toUtf8().constData(), QSslSocket::activeBackend().toUtf8().constData(), QSslSocket::supportsSsl() ? 1 : 0);
+}
+
 bool obs_module_load(void)
 {
+	addTlsBackend();
 	g = new Plugin;
 	g->rundownPath = configPath("rundown.json");
 	g->settingsPath = configPath("settings.json");

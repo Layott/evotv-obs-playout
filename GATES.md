@@ -249,3 +249,8 @@ ABANDON: G16 backend copy of the rundown is outside this plugin brief, not start
 
 - [x] G52: Pushed to feature/two-way-sync and a PR to dev opened; merge and release only on the owner's word
   EVIDENCE: owner, 8 December 2026: "Finish up all you need to do" (after being asked to push and open PRs). Plugin PR https://github.com/Layott/evotv-obs-playout/pull/4 (feature/two-way-sync to dev); website PR https://github.com/Layott/evo-tv/pull/305 (fix/playout-phase2-followups to dev), to ship first. Nothing merged
+
+- [x] G53: https works inside OBS: the plugin carries Qt's Schannel TLS backend and a real https request to api.evotv.co comes back
+  CHECK: node tools/check.mjs https
+  EXPECT: OK https
+  EVIDENCE: OK https backend schannel, clock check offset=-1278 ms rtt=956 ms against https://api.evotv.co. Proven both ways: with the qt-plugins folder removed from the portable OBS the same run logged "tls backends= active= supports=0" and "clock check: no Date header (TLS initialization failed)", the owner's exact error. Every earlier test ran over plain http to a local server, which is how this was missed. Package Revision 4 (v0.3.1) 39531822 bytes 2DA98E340A4A014BE54164029CD8B7E140D3838DC9E8BBC3334A947B660F0F85, requires data/qt-plugins/tls/qschannelbackend.dll
