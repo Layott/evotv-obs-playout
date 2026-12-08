@@ -280,6 +280,7 @@ const checks = {
 			if (at(r) - Date.parse(r.body.generatedAt) > 300000 || Date.parse(r.body.generatedAt) > at(r)) return fail("generatedAt is not the time of the snapshot");
 		}
 		const base = Number(readFileSync(join(TEST, "publish-multi-exit-base.txt"), "utf8")), hung = Number(readFileSync(join(TEST, "publish-multi-exit-hung.txt"), "utf8"));
+		if (hung - base > 1500) return fail(`exit with a hung site took ${hung - base} ms longer than without, over the 1.5 s allowed`);
 		console.log(`OK publish-multi A independent of failing B, 429 Retry-After honoured (${gap429.toFixed(1)} s), B backoff ${gaps.slice(0, 4).map((g) => g.toFixed(0)).join(" ")} s, nothing sent to B after removal while its retry waited, exit ${hung} ms with a hung site vs ${base} ms without`);
 	},
 	xmltv() {

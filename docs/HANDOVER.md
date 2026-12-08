@@ -230,8 +230,8 @@ Findings and fixes (all on branch feature/publish-schedule, see the commit list 
 - Guide, wizard last page and README say where the key is made: EVO TV admin, Streams > Playout keys.
 - Left as is, with the reason: the startup shortcut line in the OBS log still names the Startup folder (it is what the
   `startup` check reads, local only); scene names are still in the local OBS log ("live switch scene=").
-- Exit with a hung website costs 1.4 to 1.8 s over the 0.85 s baseline (the stated 1.5 s wait plus OBS shutdown).
-- Not re-run after the review: recovery-stop, recovery-crash, studio, studio-extra, streak (nothing they cover changed).
+- Exit off air wait lowered from 1.5 s to 1 s after the first measurement showed 1.4 to 1.8 s extra; re-measured with a hung site: 2048 and 1767 ms against 854 ms (0.9 to 1.2 s extra). The check fails above 1.5 s extra.
+- Re-run after the review on the final DLL: recovery-stop, recovery-crash, studio, studio-extra, streak, startup, clock all OK. tools/small-tests.mjs was stale since v0.2.0 (the plugin rewrites settings.json with destinations on its first run, hiding the next apiBase); it now restores the v0.1.0 shape.
 - Test tool added: `tools/publish-multi-test.mjs` (run, removed, stop) and the `publish-multi` check. The portable OBS
   holds the DLL copied by hand from `build_x64/RelWithDebInfo` (the install script was not used; the sandbox refused its
   execution policy switch): copy `evotv-playout.dll` and `.pdb` to `obs-plugins/64bit` and `data/*` to

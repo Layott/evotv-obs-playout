@@ -290,5 +290,5 @@ Publishing proofs (G35 to G39): `node tools/mock-site.mjs` is a local stand-in f
 Publishing limits: the window starts at today 00:00 PC time and the contract wants every programme to START inside it, so an
 item that started yesterday evening and runs past midnight is not in today's list (its tail is not sent). The XMLTV file has
 no DOCTYPE line (a program that validates against `xmltv.dtd` must be given the DTD itself); it is well formed and uses only
-the DTD's elements. The "off air" message at the end of a stream is best effort: at OBS exit the plugin waits at most 1.5 s
+the DTD's elements. The "off air" message at the end of a stream is best effort: at OBS exit the plugin waits at most 1 s
 for it. Only the schedule and now airing are sent; nothing is read back from a website (one way).
