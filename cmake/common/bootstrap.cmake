@@ -50,6 +50,11 @@ string(JSON _website GET ${buildspec} website)
 string(JSON _author GET ${buildspec} author)
 string(JSON _email GET ${buildspec} email)
 string(JSON _version GET ${buildspec} version)
+# Throwaway test builds only (tools/update-test.mjs builds a "newer" plugin in _test/update-build to prove the Install
+# update button): another version number. Never set for a build that ships.
+if(DEFINED EVOTV_TEST_VERSION)
+  set(_version ${EVOTV_TEST_VERSION})
+endif()
 string(JSON _bundleId GET ${buildspec} platformConfig macos bundleId)
 
 set(PLUGIN_AUTHOR ${_author})

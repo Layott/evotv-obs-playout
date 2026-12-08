@@ -21,6 +21,7 @@
 !CMakePresets.json
 !LICENSE
 !README.md
+!CHANGELOG.md
 
 # Built packages and the downloaded Microsoft runtime
 /release/

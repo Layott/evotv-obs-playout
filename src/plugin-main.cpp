@@ -25,6 +25,7 @@
 #include "rundown.hpp"
 #include "settings.hpp"
 #include "startup.hpp"
+#include "updater.hpp"
 
 OBS_DECLARE_MODULE()
 
@@ -42,6 +43,7 @@ struct Plugin {
 	PlayoutEngine *engine = nullptr;
 	PlayoutDock *dock = nullptr;
 	ClockCheck *clock = nullptr;
+	Updater *updater = nullptr;
 	bool endedWhileStreaming = false; // settings.wasStreaming as it was when OBS started: an unclean stop
 	bool recovering = false;          // we are starting the stream again after such a stop
 	int recoverTries = 0;
@@ -166,7 +168,7 @@ void makeDock()
 	if (g->dockMade)
 		return;
 	g->dockMade = true;
-	g->dock = new PlayoutDock(g->rundown, &g->settings, g->engine, g->clock, g->publishStatus);
+	g->dock = new PlayoutDock(g->rundown, &g->settings, g->engine, g->clock, g->publishStatus, g->updater);
 	if (!g->notice.isEmpty()) {
 		const QString msg = g->notice;
 		g->notice.clear();
@@ -204,6 +206,7 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 		g->publisher->start();
 		g->library->start();
 		g->sync->start();
+		g->updater->start();
 		if (g->endedWhileStreaming && g->settings.restartAfterCrash) {
 			blog(LOG_INFO, "[evotv-playout] the last session ended while streaming (no clean stop)");
 			if (g->settings.crashStreak >= kMaxCrashStreak) {
@@ -267,6 +270,7 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 			g->nowAiring->waitOffAir(1000);
 		}
 		g->engine->shutdown();
+		g->updater->shutdown();
 		g->library->shutdown(); // a scan thread must not outlive the plugin
 		saveRundown();
 		g->sync->saveAll();
@@ -338,6 +342,7 @@ bool obs_module_load(void)
 	QObject::connect(g->library, &LibraryService::indexChanged, g->sync, [] { g->sync->libraryChanged(); });
 	QObject::connect(g->library, &LibraryService::accepted, g->sync, [](const QString &id) { g->sync->libraryAccepted(id); });
 	g->engine = new PlayoutEngine(g->rundown, &g->settings, g->nowAiring);
+	g->updater = new Updater(QFileInfo(g->rundownPath).absolutePath());
 
 	g->saveTimer = new QTimer;
 	g->saveTimer->setSingleShot(true);
@@ -355,6 +360,13 @@ bool obs_module_load(void)
 
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 	blog(LOG_INFO, "[evotv-playout] loaded version %s", PLUGIN_VERSION);
+	{
+		int keys = 0;
+		for (const Destination &d : g->settings.destinations)
+			keys += d.key().isEmpty() ? 0 : 1; // a key that still decrypts on this PC (the key itself is never logged)
+		blog(LOG_INFO, "[evotv-playout] schedule has %d programmes; %d destinations, %d with a readable key", int(g->rundown->all().size()),
+		     int(g->settings.destinations.size()), keys);
+	}
 	return true;
 }
 
@@ -364,6 +376,8 @@ void obs_module_unload(void)
 		return;
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
 	g->engine->shutdown();
+	if (g->updater)
+		g->updater->shutdown();
 	if (g->library)
 		g->library->shutdown();
 	saveRundown();

@@ -2,8 +2,11 @@
 # PrintWindow, so it works while the window is covered and never takes focus or captures anything else on the desktop.
 #   python -I tools/shot-obs.py "OBS 33.0.3" docs/screenshots/sync-70.png
 #   python -I tools/shot-obs.py --list            list top level window titles of obs64.exe processes
+# SHOT_OBS_PATH picks another test OBS by a part of its folder path (default obs-33.0.3-portable; the update test
+# uses its own copy, update-obs).
 import ctypes
 import ctypes.wintypes as wt
+import os
 import sys
 
 from PIL import Image
@@ -41,7 +44,7 @@ def obs_windows():
         t = ctypes.create_unicode_buffer(n + 1)
         user32.GetWindowTextW(hwnd, t, n + 1)
         exe = proc_name(hwnd).lower()
-        if exe.endswith("obs64.exe") and "obs-33.0.3-portable" in exe.replace("\\", "/"):
+        if exe.endswith("obs64.exe") and os.environ.get("SHOT_OBS_PATH", "obs-33.0.3-portable").lower() in exe.replace("\\", "/"):
             found.append((hwnd, t.value))
         return True
 
