@@ -59,7 +59,7 @@ function validateSchedule(b, key) {
 	if (to - from > 62 * 86400000) return bad("The window is longer than 62 days.");
 	if (!Array.isArray(b.items)) return bad("items must be a list.");
 	if (b.items.length > 5000) return bad("More than 5000 items in one request.");
-	const allowed = new Set(["id", "start", "end", "title", "subtitle", "kind"]);
+	const allowed = new Set(["id", "start", "end", "title", "subtitle", "kind", "updatedAt"]);
 	const seen = new Set();
 	let prev = -Infinity;
 	for (const [i, it] of b.items.entries()) {
@@ -76,6 +76,7 @@ function validateSchedule(b, key) {
 		if (s < prev) return bad(`${at} is not in start order.`);
 		prev = s;
 		if (it.kind !== "file" && it.kind !== "live") return bad(`${at}.kind must be file or live.`);
+		if (it.updatedAt !== undefined && !iso(it.updatedAt)) return bad(`${at}.updatedAt must be an ISO time in UTC.`);
 		if (typeof it.title !== "string" || it.title.length < 1 || it.title.length > 200) return bad(`${at}.title must be 1 to 200 characters.`);
 		if (it.subtitle !== undefined && (typeof it.subtitle !== "string" || it.subtitle.length > 300)) return bad(`${at}.subtitle must be 0 to 300 characters.`);
 	}

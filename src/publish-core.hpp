@@ -25,6 +25,7 @@ struct Programme {
 	QString title;
 	QString subtitle;
 	bool live = false;
+	qint64 updatedAtMs = 0; // the item's last change, sent as the optional updatedAt
 };
 
 // What airs with a start in [fromMs, toMs), sorted by start. An item hidden by a later one is cut where

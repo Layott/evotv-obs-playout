@@ -172,6 +172,58 @@ static void testProgrammes()
 	CHECK(p[1].title == "Untitled" && p[1].subtitle == "tab here newline");
 }
 
+// Phase 2 groundwork: every item carries the time it last changed, and generatedAt is the time of the snapshot.
+static void testUpdatedAt()
+{
+	Rundown r(QTimeZone("Africa/Lagos"));
+	const QDate d(2026, 12, 8);
+	const qint64 t0 = r.toMs(d, QTime(8, 0));
+	r.setNowForTests(t0);
+	Item a = mk(r, d, "19:00", 24, "A");
+	a.id = "ia";
+	Item b = mk(r, d, "20:00", 30, "B");
+	b.id = "ib";
+	r.add(a);
+	r.add(b);
+	r.setNowForTests(t0 + 90 * MIN);
+	Item e = *r.find("ib");
+	e.title = "B edited";
+	r.update(e);
+	qint64 from, to;
+	Publish::windowFor(r.zone(), t0, 14, &from, &to);
+	Publish::Chunk c;
+	c.fromMs = from;
+	c.toMs = to;
+	c.items = Publish::programmes(r.all(), from, to);
+	const qint64 snapshot = t0 + 100 * MIN; // when the snapshot was taken, not when it is built or sent
+	const QJsonObject o = QJsonDocument(Publish::schedulePayload(c, "EVO TV Playout 0.2.0", r.zone().id(), snapshot)).object();
+	const QJsonArray items = o["items"].toArray();
+	CHECK(items.size() == 2);
+	CHECK(items[0].toObject()["updatedAt"].toString() == Publish::isoUtc(t0)); // 07:00Z
+	CHECK(items[1].toObject()["updatedAt"].toString() == Publish::isoUtc(t0 + 90 * MIN));
+	CHECK(items[0].toObject()["updatedAt"].toString() == "2026-12-08T07:00:00.000Z");
+	CHECK(o["generatedAt"].toString() == Publish::isoUtc(snapshot));
+	CHECK(items[0].toObject().keys().size() == 7); // id, start, end, title, subtitle, kind, updatedAt
+	// an item cut in two by a later one keeps the item's own updatedAt on both pieces
+	Item over = mk(r, d, "19:10", 5, "Over");
+	over.id = "io";
+	r.setNowForTests(t0 + 200 * MIN);
+	r.add(over);
+	const QList<Publish::Programme> split = Publish::programmes(r.all(), from, to);
+	int pieces = 0;
+	for (const Publish::Programme &p : split)
+		if (p.title == "A") {
+			++pieces;
+			CHECK(p.updatedAtMs == t0);
+		} else if (p.title == "Over") {
+			CHECK(p.updatedAtMs == t0 + 200 * MIN);
+		}
+	CHECK(pieces == 2);
+	// XMLTV carries no sync data
+	const QByteArray x = Publish::xmltv(split, "EVO TV", r.zone(), "EVO TV Playout 0.2.0");
+	CHECK(!x.contains("updatedAt"));
+}
+
 static void testSplit()
 {
 	Rundown r(QTimeZone::utc());
@@ -430,6 +482,7 @@ int main(int argc, char **argv)
 	QCoreApplication app(argc, argv);
 	testWindow();
 	testProgrammes();
+	testUpdatedAt();
 	testSplit();
 	testXmltv();
 	testSettings();

@@ -376,8 +376,8 @@ void PlayoutEngine::takeFiller(qint64 now, const QString &reason)
 void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason)
 {
 	if (!QFileInfo::exists(item.path)) {
-		blog(LOG_WARNING, "[evotv-playout] file missing for item=%s path=\"%s\", using filler",
-		     item.id.toUtf8().constData(), item.path.toUtf8().constData());
+		blog(LOG_WARNING, "[evotv-playout] file missing for item=%s file=\"%s\" (name only, no folder), using filler",
+		     item.id.toUtf8().constData(), QFileInfo(item.path).fileName().toUtf8().constData());
 		takeFiller(now, "missing");
 		m_itemId = item.id;
 		return;
@@ -597,11 +597,7 @@ void PlayoutEngine::checkFileLength(qint64 now)
 		     m_itemId.toUtf8().constData(), ll(it->fileLengthMs), ll(md));
 	const QString id = m_itemId;
 	QTimer::singleShot(0, this, [this, id, md]() {
-		auto cur = m_rd->find(id);
-		if (cur && cur->kind == Item::File) {
-			cur->fileLengthMs = md;
-			m_rd->update(*cur);
-		}
+		m_rd->learnFileLength(id, md); // a measurement: does not count as an edit
 	});
 }
 

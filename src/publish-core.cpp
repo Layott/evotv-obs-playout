@@ -80,6 +80,7 @@ QList<Programme> programmes(const QList<Item> &items, qint64 fromMs, qint64 toMs
 				p.title = "Untitled";
 			p.subtitle = cleanText(it.subtitle, 300);
 			p.live = it.kind == Item::Live;
+			p.updatedAtMs = it.updatedAtMs;
 			out << p;
 		}
 		curIdx = -1;
@@ -171,6 +172,8 @@ QJsonObject schedulePayload(const Chunk &c, const QString &generator, const QStr
 		o["title"] = p.title;
 		o["subtitle"] = p.subtitle;
 		o["kind"] = p.live ? "live" : "file";
+		if (p.updatedAtMs > 0)
+			o["updatedAt"] = isoUtc(p.updatedAtMs);
 		items.append(o);
 	}
 	QJsonObject o;
