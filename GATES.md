@@ -309,8 +309,8 @@ Scope: the plugin checks GitHub's latest release at OBS start and every 24 h; th
 - [x] G65: A second reviewer (separate Sonnet agent, owner's standing approval of 7 December 2026) read the diff; every real finding fixed or answered
   EVIDENCE: Sonnet reviewer (read only) on the full diff: 9 findings, none high. Fixed: stuck Closing state (30 s notice, button closes OBS again, 10.5 min fresh start), Setup re-hashed from disk and by the helper under a write/delete lock right before it runs (--setup-sha256), plain text dialogs, helper waits correctly on access denied and never opens a second OBS, Confirming state (no check or second helper while the question is open), tar 60 s limit, write failures and a 2 MB feed cap, spaces in the e2e paths. Answered: the loopback test feed stays in release builds so the e2e proves the dll that ships. Beyond the review, the e2e found and fixed two real bugs: a relative dll path in portable OBS (wrong target, would have asked for admin) and a deadlock (the helper inherited OBS's handles incl. obs-websocket's socket, OBS could not exit while the helper waited); both have tests (unit + update-helper check + e2e timing)
 
-- [ ] G66: Pushed, PR to dev opened; nothing merged or released; the owner is asked before shipping
-  EVIDENCE: pending
+- [x] G66: Pushed, PR to dev opened; nothing merged or released; the owner is asked before shipping
+  EVIDENCE: commit a832e55 pushed to feature/install-update-button; PR https://github.com/Layott/evotv-obs-playout/pull/9 (feature/install-update-button to dev). Nothing merged, no v0.4.0 tag or release; the owner is asked before shipping
 
 - [ ] G67: A standard install made by Setup with admin rights (ProgramData) updates too: Setup asks Windows for permission (UAC) and the helper waits for it
   EVIDENCE: pending
