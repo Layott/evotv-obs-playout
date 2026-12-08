@@ -208,3 +208,31 @@ Wrong turns kept: the first off air design relied on STREAMING_STOPPED alone; th
 Proof (portable OBS 33.0.3, mock site on 127.0.0.1:8090, nothing sent to evotv.co): see GATES.md G35 to G39. Screenshots 60 to 65 in `docs/screenshots`. Test aids: `tools/mock-site.mjs` (implements the contract: Bearer auth, envelope, FORBIDDEN_CHANNEL, every INVALID_BODY rule, RATE_LIMITED, window replace; plus loopback-only `/_admin/*` aids that are NOT part of the contract), `tools/publish-test.mjs`.
 
 Not proven: any real website (evotv.co's side was being built in parallel and was not contacted); https against a real certificate (only http to localhost ran); a 429 with Retry-After live (unit tested only); more than 5000 items live (unit tested: 12001 items give 3 requests); a destination switched off or removed while a retry is waiting (code path drops the job, not run live); several destinations at once live; OBS 32; the elevated Setup with this version on a clean PC; the v0.2.0 zip was built and checked but not installed by hand on another PC. The dock's "Now airing" line for a legacy destination was seen only through the mock.
+
+## Review of PR 3 (8 December 2026, reviewer session)
+
+Findings and fixes (all on branch feature/publish-schedule, see the commit list in the PR comment):
+
+- Phase 2 groundwork was half in the tree (uncommitted): kept, completed and unit tested. `updatedAt` per item (create, every
+  edit, chain moves; a copy is a new item), 30 day tombstones, `rundown.json` version 3, v1 and v2 load with the file time,
+  `updatedAt` in the schedule payload, `generatedAt` = snapshot time (taken with the item list in `Publisher::run`).
+  Fixed: the engine's learned file length went through `Rundown::update` and would have stamped every aired item as
+  edited; it now uses `Rundown::learnFileLength` (a measurement, no stamp).
+- BUG: the retry timers in `Publisher` and `NowAiring` captured the generation they were created in, so after any newer
+  publish or report no retry fired again (seen live on the old DLL: a second 429 was never retried). Fixed, proven by
+  `node tools/check.mjs publish-multi` on both builds.
+- Removing or switching off a destination now stops its waiting retry at once; `Publisher::sendNext` also checks the
+  destination is still enabled.
+- The legacy destination now obeys the https rule (the old code allowed a secret over plain http to another machine).
+- OBS log: a missing file is logged by file name only (no folder or user name).
+- `docs/PLAYOUT-API.md` is the full current contract copy (Phase 2 sections included; the `contract` check passes). The
+  shared copy in `_tools` is edited by other agents, so recopy it before the final check if it changed.
+- Guide, wizard last page and README say where the key is made: EVO TV admin, Streams > Playout keys.
+- Left as is, with the reason: the startup shortcut line in the OBS log still names the Startup folder (it is what the
+  `startup` check reads, local only); scene names are still in the local OBS log ("live switch scene=").
+- Exit with a hung website costs 1.4 to 1.8 s over the 0.85 s baseline (the stated 1.5 s wait plus OBS shutdown).
+- Not re-run after the review: recovery-stop, recovery-crash, studio, studio-extra, streak (nothing they cover changed).
+- Test tool added: `tools/publish-multi-test.mjs` (run, removed, stop) and the `publish-multi` check. The portable OBS
+  holds the DLL copied by hand from `build_x64/RelWithDebInfo` (the install script was not used; the sandbox refused its
+  execution policy switch): copy `evotv-playout.dll` and `.pdb` to `obs-plugins/64bit` and `data/*` to
+  `data/obs-plugins/evotv-playout` before every live test, or the test runs the old build.

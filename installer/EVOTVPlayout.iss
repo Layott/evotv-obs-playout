@@ -485,7 +485,7 @@ begin
       'The plugin is in place and your schedule and settings were left alone.' + #13#10 + #13#10 +
       'What to do now:' + #13#10 +
       '1. Open OBS Studio. In the menu choose Docks > EVO TV Playout. The dock stays after that.' + #13#10 +
-      '2. In the dock press Settings. Choose the Filler video, then under Send to websites press Add, type the website address, paste the playout key and press Test connection.' + #13#10 +
+      '2. In the dock press Settings. Choose the Filler video, then under Send to websites press Add, type the website address, paste the playout key (created in the EVO TV admin under Streams > Playout keys) and press Test connection.' + #13#10 +
       '3. In OBS, Scene Transitions: set the transition to Cut. Leave Studio Mode off unless you need it.' + #13#10 +
       '4. In Windows, Settings > Time & language > Date & time: turn on Set time automatically and pick the Lagos time zone, which Windows calls (UTC+01:00) West Central Africa.' + #13#10 +
       '5. Optional: in the dock Settings tick Open OBS when Windows starts.' + #13#10;

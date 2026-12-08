@@ -95,7 +95,7 @@ which platform you stream to: the stream itself is set in OBS; this only sends t
 
 **Connect to evotv.co**
 
-1. In the EVO TV admin, an authorised person creates a **playout key** for the channel (the key decides which
+1. In the EVO TV admin, under **Streams > Playout keys**, an authorised person creates a **playout key** for the channel (the key decides which
    channel it may write; it is shown once).
 2. In the dock press **Settings**, under **Send to websites** press **Add**.
 3. Name: EVO TV. Website address: `https://evotv.co` (the address the EVO TV admin shows next to the key).
@@ -108,20 +108,23 @@ which platform you stream to: the stream itself is set in OBS; this only sends t
 **What is sent.** For every enabled destination: the schedule from today 00:00 (PC time) for the chosen number of days,
 as UTC times, replacing what the site holds for that window; and, while OBS is streaming, what is on air now
 (and "off air" when streaming stops). Each programme carries a title, a subtitle, `file` or `live`, a start, an end and
-an id. File paths and OBS scene names are never sent. Where two items overlap, what airs is what is sent (the later
+an id and the time that programme was last changed (`updatedAt`); the request carries `generatedAt`, the moment the snapshot was
+taken (for a later two way sync: the latest change wins per programme). File paths, folders, OBS scene names and your Windows
+user name are never sent. Where two items overlap, what airs is what is sent (the later
 start wins, as on air), and an item with no length yet is left out.
 
 **When.** Five seconds after the last change to the schedule (a burst of edits is one send), when OBS has loaded, every
 10 minutes, and when you press OK in Settings. A failed send is tried again after 2, 5, 15, 60 and 120 seconds
 (a "slow down" answer waits as long as the site says); a refusal such as a revoked key is not repeated, because asking
 again changes nothing; the next change or the 10 minute timer tries afresh. A newer send replaces an older one that is
-still waiting.
+still waiting. Removing or switching off a destination in Settings cancels any retry waiting for it at once. Each
+destination is independent: one that fails or hangs never holds up the others.
 
 **What you see.** The dock shows one line per destination, for example
 `EVO TV: Schedule: Last sent 10:42, OK   Now airing: Last sent 10:42, OK`, or in orange the plain reason it could not
 send. The key never appears in the dock, the OBS log or any file except encrypted (Windows DPAPI, this Windows user).
 
-**Addresses.** https only; `http://localhost` and `http://127.0.0.1` are allowed for testing. Redirects are not followed,
+**Addresses.** https only (the legacy destination too); `http://localhost` and `http://127.0.0.1` are allowed for testing. Redirects are not followed,
 so a key is never carried to another address.
 
 **Other websites.** Give the site's developer `docs/PLAYOUT-API.md`; once it implements `POST /api/playout/v1/schedule`,
@@ -131,6 +134,11 @@ so a key is never carried to another address.
 into one destination named "legacy EVO TV (now airing only)". It keeps calling the old endpoint
 `/api/internal/now-airing` with the old body, exactly as before, and does not send the schedule. The old file is kept as
 `settings.json.v0.1.0.bak`. To send the schedule too, add a new destination with a playout key and remove the legacy one.
+
+**Groundwork for two way sync (not built yet).** Every schedule item remembers when it was created or last edited
+(`updatedAt`; a copy is a new item with a new id and time; a file length measured on air is not an edit). Deleted items
+are kept as tombstones (id and time) for 30 days in `rundown.json` (version 3; version 1 and 2 files still load and give
+their items the time of the file). Nothing is sent from the tombstones yet.
 
 ## XMLTV file
 
@@ -239,7 +247,8 @@ Files live in `%APPDATA%\obs-studio\plugin_config\evotv-playout\`: `rundown.json
 ## Build and test
 
 CMake is not on PATH here; use the one in Visual Studio Build Tools. Tests: `ctest` or
-`node tools/check.mjs unit publish`. Live proof on a portable OBS: `node tools/make-test-clips.mjs`,
+`node tools/check.mjs unit publish`. Several destinations at once, a failing one, a removal while a retry waits and the exit
+time: `node tools/publish-multi-test.mjs run` (remove "Site B" in Settings by hand, then `removed` and `stop`), then `node tools/check.mjs publish-multi`. Live proof on a portable OBS: `node tools/make-test-clips.mjs`,
 `node tools/prepare-live-test.mjs`, `node tools/live-test.mjs main`, then `node tools/check.mjs takes black live resume nowairing`.
 Newer proofs: `node tools/recovery-test.mjs stop` and `crash` (then `check.mjs recovery-stop recovery-crash`),
 `node tools/small-tests.mjs clock` and `startup` (then `check.mjs clock startup`), `node tools/studio-test.mjs`

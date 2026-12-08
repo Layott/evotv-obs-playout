@@ -3,7 +3,7 @@
 // Names: branch built unit dashes obslog takes black live resume inout nowairing secret ui-rules
 //        planning recovery-stop recovery-crash clock startup streak studio studio-extra websocket-off
 //        package guide installer   (the packaging gates, G32 to G34)
-//        publish contract publish-legacy publish-live xmltv   (schedule publishing, G35 to G39)
+//        publish contract publish-legacy publish-live publish-multi xmltv   (schedule publishing, G35 to G39)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -237,6 +237,51 @@ const checks = {
 		if (log && /0123456789abcdef|evo_pk_test/.test(log.text)) return fail("the key is in the OBS log");
 		console.log(`OK publish-live window 14 d, ${ok.length} stored, edit reached the site, 401 after revoke, retry 503 503 200 at ${g1.toFixed(1)} s and ${g2.toFixed(1)} s, off air sent, no path or key leaked`);
 	},
+	"publish-multi"() {
+		// tools/publish-multi-test.mjs run: A works (429 twice with Retry-After 4), B fails every schedule with 503 and is
+		// removed in Settings while its next retry waits, D never answers.
+		const load = (p) => {
+			const f = join(TEST, `mock-publish-multi-${p}.jsonl`);
+			if (!existsSync(f)) return fail("no " + f + " (run node tools/publish-multi-test.mjs run)") || null;
+			return readFileSync(f, "utf8").split(String.fromCharCode(10)).filter(Boolean).map((l) => JSON.parse(l)).filter((r) => !r.admin);
+		};
+		const A = load(8090), B = load(8091);
+		if (!A || !B) return;
+		const at = (r) => Date.parse(r.at);
+		const aSched = A.filter((r) => r.path === "/api/playout/v1/schedule");
+		const bSched = B.filter((r) => r.path === "/api/playout/v1/schedule");
+		if (!aSched.some((r) => r.httpStatus === 200)) return fail("destination A never stored the schedule");
+		if (bSched.some((r) => r.httpStatus === 200)) return fail("destination B was meant to fail every time");
+		if (at(aSched.find((r) => r.httpStatus === 200)) > at(bSched[0]) + 3000) return fail("A waited for B (it must not)");
+		// 429 with Retry-After 4: the next request for the same thing comes about 4 s later, not sooner
+		const aNow = A.filter((r) => r.path === "/api/playout/v1/now-airing");
+		const i429 = aNow.findIndex((r, i) => r.httpStatus === 429 && i + 1 < aNow.length && aNow[i + 1].httpStatus === 200);
+		if (i429 < 0) return fail("no 429 followed by a successful now-airing on A");
+		const gap429 = (at(aNow[i429 + 1]) - at(aNow[i429])) / 1000;
+		if (gap429 < 3.5 || gap429 > 6) return fail("after 429 with Retry-After 4 the retry came after " + gap429.toFixed(1) + " s");
+		// B: backoff 2, 5, 15, 60 s between the 503s (the retries keep going after later publishes)
+		const gaps = bSched.slice(1).map((r, i) => (at(r) - at(bSched[i])) / 1000);
+		const want = [2, 5, 15, 60];
+		for (let i = 0; i < want.length; i++) if (gaps[i] === undefined || Math.abs(gaps[i] - want[i]) > 1.5) return fail("B backoff gaps are " + gaps.map((g) => g.toFixed(1)).join(", ") + ", expected 2, 5, 15, 60");
+		// removal: B gets nothing after it, with its next retry (120 s) still waiting when it was removed
+		const rf = join(TEST, "publish-multi-removed-at.txt");
+		if (!existsSync(rf)) return fail("no removal time (node tools/publish-multi-test.mjs removed)");
+		const removed = Date.parse(readFileSync(rf, "utf8")) - 15000; // the time was written a moment after the click on OK
+		const lastB = at(B[B.length - 1]);
+		const endedAt = at(A[A.length - 1]);
+		if (lastB > removed + 15000) return fail("B was contacted after it was removed (" + ((lastB - removed) / 1000).toFixed(0) + " s after)");
+		const nextDue = at(bSched[bSched.length - 1]) + 120000;
+		if (!(removed < nextDue - 10000)) return fail("B was removed after its retry was due, nothing proven");
+		if (!(endedAt > nextDue + 10000)) return fail("the run ended before B's retry was due, nothing proven (ran " + ((endedAt - at(bSched[0])) / 1000).toFixed(0) + " s)");
+		// privacy: nothing but programme data reached either site
+		for (const r of [...A, ...B]) if (r.body && (/\.mp4|[A-Za-z]:[\\/]|sweez|clips/i.test(JSON.stringify(r.body)) || /LAYO/.test(JSON.stringify(r.body)))) return fail("a path or user name was sent: " + JSON.stringify(r.body).slice(0, 120));
+		for (const r of aSched.filter((x) => x.body)) {
+			if (!r.body.generatedAt || r.body.items.some((i) => !/Z$/.test(i.updatedAt || ""))) return fail("generatedAt or an item updatedAt is missing");
+			if (at(r) - Date.parse(r.body.generatedAt) > 300000 || Date.parse(r.body.generatedAt) > at(r)) return fail("generatedAt is not the time of the snapshot");
+		}
+		const base = Number(readFileSync(join(TEST, "publish-multi-exit-base.txt"), "utf8")), hung = Number(readFileSync(join(TEST, "publish-multi-exit-hung.txt"), "utf8"));
+		console.log(`OK publish-multi A independent of failing B, 429 Retry-After honoured (${gap429.toFixed(1)} s), B backoff ${gaps.slice(0, 4).map((g) => g.toFixed(0)).join(" ")} s, nothing sent to B after removal while its retry waited, exit ${hung} ms with a hung site vs ${base} ms without`);
+	},
 	xmltv() {
 		const dir = join(TEST, "xmltv");
 		const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".xml")) : [];
@@ -262,9 +307,9 @@ const checks = {
 		const stored = JSON.parse(readFileSync(sf, "utf8")).store;
 		if (stored.length !== progs.length) return fail(`the site stored ${stored.length} programmes, the file has ${progs.length}`);
 		const unesc = (t) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-		for (let i = 0; i < stored.length; i++) {
+		for (let i = 0; i < stored.length; i++) { // XMLTV has whole seconds, the site keeps milliseconds
 			if (unesc(progs[i][4]) !== stored[i].title) return fail("programme " + i + " differs from what the site stored");
-			if (parse(progs[i][1]) !== Date.parse(stored[i].start) || parse(progs[i][2]) !== Date.parse(stored[i].end)) return fail("times of programme " + i + " differ from what the site stored");
+			if (parse(progs[i][1]) !== Math.floor(Date.parse(stored[i].start) / 1000) * 1000 || parse(progs[i][2]) !== Math.floor(Date.parse(stored[i].end) / 1000) * 1000)  return fail("times of programme " + i + " differ from what the site stored");
 		}
 		console.log(`OK xmltv ${progs.length} programmes, well formed, times with zone offset, same programmes and times as the site stored`);
 	},
