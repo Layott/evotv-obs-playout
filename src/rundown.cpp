@@ -218,6 +218,88 @@ bool Rundown::learnFileLength(const QString &id, qint64 lengthMs)
 	return true;
 }
 
+bool Rundown::fillLength(const QString &id, qint64 lengthMs)
+{
+	const int i = indexOf(id);
+	if (i < 0 || m_items[i].kind != Item::File || lengthMs <= 0 || m_items[i].fileLengthMs > 0)
+		return false;
+	Item &it = m_items[i];
+	it.fileLengthMs = lengthMs;
+	if (it.durationMs <= 0 && it.playLenMs() > 0) {
+		it.durationMs = it.playLenMs();
+		it.updatedAtMs = stamp();
+	}
+	emitDays({dayOf(it.startMs)});
+	return true;
+}
+
+QList<Item> Rundown::lengthsToRead() const
+{
+	QList<Item> out;
+	for (const Item &it : m_items)
+		if (it.kind == Item::File && it.fileLengthMs <= 0 && !it.path.isEmpty())
+			out << it;
+	return out;
+}
+
+QList<Item> Rundown::dayView(const QDate &day, qint64 now) const
+{
+	QList<Item> out = itemsOnDay(day);
+	if (day == dayOf(now)) {
+		const auto cur = onAirAt(now);
+		if (cur && dayOf(cur->startMs) < day)
+			out.prepend(*cur);
+	}
+	return out;
+}
+
+Rundown::RowAir Rundown::rowAir(bool engineItem, bool fillerOn, bool stalled)
+{
+	if (!engineItem)
+		return RowAir::No;
+	if (fillerOn)
+		return RowAir::Filler; // `stalled` is then about the filler, not this item
+	return stalled ? RowAir::Opening : RowAir::Playing;
+}
+
+QStringList Rundown::stateWords(RowAir air, const RowFacts &f)
+{
+	QStringList words;
+	if (air == RowAir::Playing)
+		words << "On air";
+	else if (air == RowAir::Opening)
+		words << "Cannot open the file, trying again";
+	else if (air == RowAir::Filler)
+		words << "Not playing, filler on air";
+	else if (f.ended)
+		words << "Aired";
+	else if (f.isNext)
+		words << "Next";
+	if (f.fromWebsite)
+		words << "From website";
+	if (air == RowAir::Playing || air == RowAir::Opening)
+		return words;
+	if (f.fileMissing)
+		words << "File missing";
+	if (f.sceneMissing)
+		words << "Scene missing";
+	if (f.overlaps)
+		words << "Overlaps";
+	if (f.noLength)
+		words << "Set length";
+	return words;
+}
+
+qint64 Rundown::retryGapMs(int tries, qint64 first, qint64 cap)
+{
+	return std::min(cap, first << std::clamp(tries, 0, 16));
+}
+
+QDate Rundown::followDay(const QDate &shown, const QDate &oldToday, const QDate &newToday)
+{
+	return shown == oldToday ? newToday : shown;
+}
+
 bool Rundown::resolveFile(const QString &id, const QString &path, qint64 fileLengthMs)
 {
 	const int i = indexOf(id);

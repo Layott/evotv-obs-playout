@@ -194,6 +194,35 @@ void PlayoutEngine::setPlayerFile(Layer l, const QString &path)
 	});
 }
 
+// OBS's media source opens its file on a thread of its own. When that fails (the drive is not mounted yet, the file
+// is still being copied or is locked) the thread ends but the source keeps the dead player: it says "playing" with no
+// length, and neither a restart nor the same path opens the file again. This is that state.
+bool PlayoutEngine::playerDead(Layer l)
+{
+	int64_t duration = 0, time = 0;
+	withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
+		duration = obs_source_media_get_duration(src);
+		time = obs_source_media_get_time(src);
+	});
+	return duration <= 0 && time <= 0;
+}
+
+// Clearing the path makes OBS throw the old player away; setting it again then really opens the file. Two steps a
+// moment apart, because OBS applies a video source's settings on its next frame and two updates in one go would be
+// seen as the same path, which does nothing.
+void PlayoutEngine::reloadPlayer(Layer l, const QString &path)
+{
+	setPlayerFile(l, QString());
+	const int epoch = m_epoch;
+	QTimer::singleShot(250, this, [this, l, path, epoch]() {
+		if (m_down || m_suspended || !m_on || epoch != m_epoch || !playerPath(l).isEmpty())
+			return; // something else has used this player meanwhile
+		setPlayerFile(l, path);
+		if (l == m_onLayer)
+			withLayer(l, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) { obs_source_media_restart(src); });
+	});
+}
+
 void PlayoutEngine::applyFiller()
 {
 	if (!m_on)
@@ -367,6 +396,10 @@ void PlayoutEngine::takeFiller(qint64 now, const QString &reason)
 	m_itemId.clear();
 	m_takeAt = now;
 	m_kicks = 0;
+	m_opened = false;
+	m_stalled = false;
+	m_lastReload = now;
+	m_reloads = 0;
 	const qint64 sc = (reason == "boundary" && sched >= 0) ? sched : now;
 	blog(LOG_INFO, "[evotv-playout] take filler reason=%s scheduled=%lld actual=%lld late=%lldms",
 	     rs.toUtf8().constData(), ll(sc), ll(now), ll(now - sc));
@@ -380,6 +413,8 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 		     item.id.toUtf8().constData(), QFileInfo(item.path).fileName().toUtf8().constData());
 		takeFiller(now, "missing");
 		m_itemId = item.id;
+		m_lastLook = now;
+		m_looks = 0;
 		return;
 	}
 	if (m_programIsElsewhere)
@@ -388,12 +423,18 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 	const QString nativePath = QDir::toNativeSeparators(item.path);
 	if (playerPath(in) != nativePath)
 		setPlayerFile(in, item.path);
+	else if (playerDead(in))
+		reloadPlayer(in, item.path); // the same path as last time, and it never opened
+	m_stalled = false;
 	bringOnAir(in, 400);
 	m_lastPlayer = in;
 	m_mode = Mode::File;
 	m_itemId = item.id;
 	m_takeAt = now;
 	m_kicks = 0;
+	m_opened = false;
+	m_lastReload = now;
+	m_reloads = 0;
 	m_lenChecked = false;
 	const qint64 offset = std::max<qint64>(0, now - item.startMs);
 	const qint64 sched = (reason == "boundary") ? m_rd->lastBoundaryAtOrBefore(now) : now;
@@ -442,6 +483,8 @@ void PlayoutEngine::takeLive(const Item &item, qint64 now, const QString &reason
 	m_itemId = item.id;
 	m_takeAt = now;
 	m_kicks = 0;
+	m_opened = false;
+	m_stalled = false;
 	m_seek.active = false;
 	m_programIsElsewhere = true;
 	switchProgramScene(item.scene);
@@ -492,12 +535,15 @@ void PlayoutEngine::tick()
 		m_key = key;
 		takeFor(cur, now);
 		m_startup = false;
+	} else if (cur && cur->kind == Item::File && m_mode == Mode::Filler && m_itemId == cur->id) {
+		takeWhenReady(*cur, now);
 	} else if (cur && (m_mode == Mode::File || m_mode == Mode::Live) && m_itemId == cur->id &&
 		   m_repSig != cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs)) {
 		// The operator edited the title or length of what is on air: tell EVO TV.
 		m_repSig = cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs);
 		m_now->report(cur->title, cur->subtitle, cur->startMs, cur->durationMs, cur->id, cur->kind == Item::Live);
-	} else if (m_mode == Mode::File && !m_seek.active && now - m_takeAt > 1000 && m_onLayer != LayerNone) {
+	} else if (m_mode == Mode::File && !m_seek.active && !m_stalled && now - m_takeAt > 1000 && m_onLayer != LayerNone &&
+		   (m_opened || !playerDead(m_onLayer))) {
 		// A file that ends before its slot: filler until the next boundary.
 		obs_media_state st = OBS_MEDIA_STATE_NONE;
 		withLayer(m_onLayer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
@@ -529,6 +575,7 @@ void PlayoutEngine::tick()
 	}
 	keepPreviewOffPlayout(); // Studio Mode only: cheap when it is off
 	ensurePlaying(now);
+	reloadIfDead(now);
 	checkFileLength(now);
 	checkSeek(now);
 	preload(now);
@@ -569,6 +616,78 @@ void PlayoutEngine::ensurePlaying(qint64 now)
 		m_seek.active = true; // seek again once it plays
 		m_seek.polls = 0;
 	}
+}
+
+// Two seconds after a take the player on air has a length. If it has none it has not opened its file: open it again
+// 5 seconds after the take, then 10, 20 and every 30 seconds after that, for as long as it is due. The waits grow
+// because a slow disk or share may still be opening it, and throwing that player away starts it from nothing.
+void PlayoutEngine::reloadIfDead(qint64 now)
+{
+	if ((m_mode != Mode::File && m_mode != Mode::Filler) || m_onLayer == LayerNone || now - m_takeAt < 2000)
+		return;
+	if (!playerDead(m_onLayer)) {
+		m_opened = true;
+		if (m_stalled) {
+			m_stalled = false;
+			emit stateChanged();
+		}
+		return;
+	}
+	// A file that opened and has finished can read as empty too: that is the "media ended" case, not a failed open.
+	if (m_opened || now - m_lastReload < Rundown::retryGapMs(m_reloads, 5000, 30000))
+		return;
+	QString path = m_settings->fillerPath;
+	if (m_mode == Mode::File) {
+		const auto it = m_rd->find(m_itemId);
+		if (!it)
+			return;
+		path = it->path;
+	}
+	m_lastReload = now; // before touching the disk: on a share that is gone, exists() itself takes seconds
+	if (path.isEmpty() || !QFileInfo::exists(path))
+		return;
+	++m_reloads;
+	if (!m_stalled) {
+		m_stalled = true;
+		emit stateChanged();
+	}
+	blog(LOG_WARNING, "[evotv-playout] file=\"%s\" did not open, opening it again (name only, no folder)",
+	     QFileInfo(path).fileName().toUtf8().constData());
+	reloadPlayer(m_onLayer, path);
+	if (m_mode == Mode::File) {
+		m_seek.active = true; // go to the point the clock says once it plays
+		m_seek.layer = m_onLayer;
+		m_seek.itemId = m_itemId;
+		m_seek.polls = 0;
+	}
+}
+
+// The file was not there when its time came (a drive still mounting at start). When it appears it is opened on the
+// player that is not on screen, and the filler stays on air until it really opens: one that is still being copied is
+// there but cannot be read, and taking it at once put black on air in place of the filler.
+void PlayoutEngine::takeWhenReady(const Item &item, qint64 now)
+{
+	const auto next = m_rd->nextAfter(now);
+	if (next && next->startMs - now <= 8000)
+		return; // the idle player is needed for what comes next
+	const Layer idle = (m_lastPlayer == LayerA) ? LayerB : LayerA;
+	const QString nativePath = QDir::toNativeSeparators(item.path);
+	const bool ready = playerPath(idle) == nativePath && !playerDead(idle);
+	if (now - m_lastLook < (ready ? 1000 : Rundown::retryGapMs(m_looks, 5000, 30000)))
+		return;
+	m_lastLook = now; // before touching the disk: on a share that is gone, exists() itself takes seconds
+	if (!QFileInfo::exists(item.path))
+		return;
+	if (ready) {
+		blog(LOG_INFO, "[evotv-playout] the file of item=%s is there now, taking it", item.id.toUtf8().constData());
+		m_key.clear();
+		return;
+	}
+	++m_looks;
+	if (playerPath(idle) != nativePath)
+		setPlayerFile(idle, item.path);
+	else
+		reloadPlayer(idle, item.path);
 }
 
 // Once per take, compare what OBS reads from the file on air with the length stored when it was added.
@@ -614,7 +733,7 @@ void PlayoutEngine::checkSeek(qint64 now)
 	withLayer(m_seek.layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
 		st = obs_source_media_get_state(src);
 	});
-	if (st == OBS_MEDIA_STATE_PLAYING) {
+	if (st == OBS_MEDIA_STATE_PLAYING && !playerDead(m_seek.layer)) { // a seek before the file is open is lost
 		m_seek.active = false;
 		seekTo(item->id, m_seek.layer, 0, 300);
 	} else if (++m_seek.polls > 60) {
@@ -887,6 +1006,7 @@ void PlayoutEngine::stop()
 	for (int i = 0; i < 3; ++i)
 		hideLayer(Layer(i));
 	m_onLayer = LayerNone;
+	m_stalled = false;
 	m_mode = Mode::Off;
 	m_itemId.clear();
 	m_key.clear();

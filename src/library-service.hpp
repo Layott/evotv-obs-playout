@@ -35,6 +35,8 @@ public:
 	bool acceptedBy(const QString &destId) const;
 	bool ready() const { return m_index.ready; }
 	static constexpr int kEveryMs = 10 * 60 * 1000;
+	static constexpr int kMissingRetryMs = 15 * 1000; // a shared folder is not there yet: first look again
+	static constexpr int kMissingRetryCapMs = 2 * 60 * 1000; // and no rarer than this while it stays away
 	static constexpr int kDebounceMs = 4000;
 
 signals:
@@ -49,7 +51,7 @@ private:
 		QTimer *retry = nullptr;
 	};
 	void scan();
-	void scanned(const Sync::LibraryIndex &idx, const QStringList &dirs);
+	void scanned(const Sync::LibraryIndex &idx, const QStringList &dirs, bool folderMissing);
 	void sendAll(bool force);
 	void sendTo(const QString &destId, bool force);
 	void rewatch(const QStringList &dirs);
@@ -65,6 +67,8 @@ private:
 	bool m_scanning = false, m_scanAgain = false;
 	QFileSystemWatcher m_watch;
 	QTimer m_debounce, m_every, m_scenesDebounce;
+	QTimer m_missing; // one timer, so scans for other reasons never start a second round of retries
+	int m_missingTries = 0;
 	QNetworkAccessManager m_net;
 	QHash<QString, Send> m_sends;
 	QJsonObject m_payload; // the payload of the current index (generatedAt updated per send)

@@ -22,7 +22,8 @@ Inno Setup 6, builds the guide, writes the zip; `--rebuild` overwrites a revisio
 --note "date"` makes the next one). Checks: `node tools/check.mjs package guide installer`.
 
 Developer install without Setup: `powershell -File tools\install.ps1` (add `-Target <obs folder>` for a portable OBS).
-Start OBS and open `Docks > EVO TV Playout` once, the dock stays after that.
+Start OBS and open `Docks > EVO TV Playout` once, the dock stays after that (from 0.4.1; earlier versions came up hidden
+after every start).
 
 ## The dock
 
@@ -31,7 +32,7 @@ Start OBS and open `Docks > EVO TV Playout` once, the dock stays after that.
   the PC's own zone. All times are in that zone.
 - Three tabs: **Day list** (the table below), **Week** and **Month** (the calendar, see "Calendar").
 - Table: Start, End, Length, Title, Source, State. States are Aired, On air, Next, File missing,
-  Overlaps, Set length. Double-click a row to edit it.
+  Cannot open the file, Overlaps, Set length. Double-click a row to edit it.
 - Orange warning line under the strip when the PC clock is wrong, see "PC clock check".
 
 ## Building the schedule

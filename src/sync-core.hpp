@@ -206,6 +206,9 @@ int pruneState(SyncState &st, const Rundown &rd);
 // Items whose website file is not found yet, or is found now: set the local path from the library.
 // Returns how many items changed.
 int resolveFiles(Rundown &rd, const LibraryIndex &lib);
+// Shared folders that cannot be seen right now (a drive still mounting at start, a share not connected). While there
+// is one, the scan is tried again soon instead of at the next 10 minute round.
+bool anyFolderMissing(const QList<SharedFolder> &folders);
 
 // Scopes in a whoami reply, e.g. "schedule, now-airing, library, sync"; empty when the reply names none.
 QStringList scopesOf(const QJsonObject &whoamiData);

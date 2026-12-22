@@ -3,7 +3,27 @@
 Every release is `vMAJOR.MINOR.PATCH`: MAJOR when something breaks for people or systems outside, MINOR when there is
 something new to see or use, PATCH for fixes only. The section headings below say which kind each release was.
 
-## 0.4.0 (not released yet)
+## 0.4.1 (22 December 2026)
+
+### Fixed
+
+- The dock comes back where it was after OBS restarts. It was added after OBS had already put its docks back, so it
+  came up hidden every time.
+- A video that is not there yet when OBS starts (a drive still being connected), or cannot be read yet (still being
+  copied), is opened again until it plays. Before, its slot stayed empty or on the filler until OBS was restarted or
+  the file was added again. The same for the filler file. The dock says "Cannot open the file, trying again".
+  A file that turns up after its time and is still being copied leaves the filler on air until it can be read. The
+  plugin tries again after 5, 10, 20 and then every 30 seconds.
+- A file added before its length could be read gets the length read later and airs. **Add files** waits for the
+  lengths before OK can be pressed.
+- A shared folder that is not there when OBS starts is looked for after 15 seconds, then less often, at least every
+  2 minutes (before: every 10 minutes).
+- The day list follows the date over midnight, and on today it also shows what started yesterday and is still playing,
+  so what is on air is always marked.
+- The State column is right about what is on air: the playing item says **On air** and no problem word, even if
+  its drive blinks. When an item cannot play and the filler covers it, it says **Not playing, filler on air**.
+
+## 0.4.0 (8 December 2026)
 
 ### Added
 
