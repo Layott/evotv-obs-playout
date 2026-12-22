@@ -480,3 +480,13 @@ Office PC to check: after installing 0.4.1, open the dock once (Docks > EVO TV P
 stays; note whether videos sit on a USB or network drive; look for "did not open, opening it again" in the OBS log.
 
 `tools/update-test.mjs --from "<released 0.4.0 zip>" --old 0.4.0` proves the real step from what PCs have now.
+
+### State at the end of 22 December 2026
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 6, 22 December 2026/EVO TV Playout.zip`, 39,766,604 bytes,
+SHA-256 FD12B2A2FFF7C9CC0B36E141A223F121D6FD8BEBC4AD6D614284E23DC81C26B5. NOT released and not sent. Passed: restart
+6/6, unit 622, publish 147, sync 192, takes, black, live, now airing, secret, resume, publish-legacy, sync-live,
+sync-privacy, https (real host), package, guide, installer, a clean install and uninstall, update 0.4.0 to 0.4.1
+25/25. Not run: `publish-multi` (needs a destination removed by hand; publisher code unchanged). `check.mjs
+websocket-off` was already failing on dev because of a comment in `src/updater.cpp`; reworded. To ship on the owner's
+word: merge the PR to dev, PR dev to main, `gh release create v0.4.1 "<Revision 6 zip>" --target main`.
