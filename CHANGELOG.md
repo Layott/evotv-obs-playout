@@ -20,6 +20,8 @@ something new to see or use, PATCH for fixes only. The section headings below sa
   2 minutes (before: every 10 minutes).
 - The day list follows the date over midnight, and on today it also shows what started yesterday and is still playing,
   so what is on air is always marked.
+- The State column is right about what is on air: the playing item says **On air** and no problem word, even if
+  its drive blinks. When an item cannot play and the filler covers it, it says **Not playing, filler on air**.
 
 ## 0.4.0 (8 December 2026)
 

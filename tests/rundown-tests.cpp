@@ -760,6 +760,37 @@ static void testRestartFixes()
 	CHECK(Rundown::followDay(d.addDays(-3), d, next) == d.addDays(-3));   // looking elsewhere: stays
 }
 
+// The State column (inbox 19): the item on air is never shown as broken, and a fallback to the filler is said.
+static void testStateWords()
+{
+	std::printf("-- state words\n");
+	using Air = Rundown::RowAir;
+	CHECK(Rundown::rowAir(true, false, false) == Air::Playing);
+	CHECK(Rundown::rowAir(true, false, true) == Air::Opening);
+	CHECK(Rundown::rowAir(true, true, false) == Air::Filler);
+	CHECK(Rundown::rowAir(true, true, true) == Air::Filler); // the filler is the one that has not opened
+	CHECK(Rundown::rowAir(false, false, true) == Air::No);
+	CHECK(Rundown::rowAir(false, true, false) == Air::No);
+
+	Rundown::RowFacts bad;
+	bad.fileMissing = bad.noLength = bad.sceneMissing = bad.overlaps = bad.ended = bad.isNext = true;
+	CHECK(Rundown::stateWords(Air::Playing, bad) == QStringList({"On air"}));
+	CHECK(Rundown::stateWords(Air::Opening, bad) == QStringList({"Cannot open the file, trying again"}));
+
+	Rundown::RowFacts gone;
+	gone.fileMissing = true;
+	CHECK(Rundown::stateWords(Air::Filler, gone) == QStringList({"Not playing, filler on air", "File missing"}));
+	CHECK(Rundown::stateWords(Air::Filler, {}) == QStringList({"Not playing, filler on air"}));
+
+	Rundown::RowFacts next;
+	next.isNext = next.fileMissing = next.noLength = true; // problems still show on what has not started
+	CHECK(Rundown::stateWords(Air::No, next) == QStringList({"Next", "File missing", "Set length"}));
+	Rundown::RowFacts past;
+	past.ended = past.fromWebsite = true;
+	CHECK(Rundown::stateWords(Air::No, past) == QStringList({"Aired", "From website"}));
+	CHECK(Rundown::stateWords(Air::Playing, past) == QStringList({"On air", "From website"}));
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -769,6 +800,7 @@ int main(int argc, char **argv)
 	testDst();
 	testCorrupt();
 	testRestartFixes();
+	testStateWords();
 	testInOut();
 	testPlanning(QTimeZone("Africa/Lagos"), "Africa/Lagos");
 	testPlanning(QTimeZone::utc(), "UTC");

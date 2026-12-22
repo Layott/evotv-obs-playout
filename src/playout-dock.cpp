@@ -405,36 +405,23 @@ void PlayoutDock::refreshStates()
 		const auto it = m_rd->find(id);
 		if (!it)
 			continue;
-		QStringList states;
+		Rundown::RowFacts facts;
+		facts.ended = it->durationMs > 0 && it->airEndMs() <= now;
+		facts.isNext = nextItem && nextItem->id == id;
+		facts.fromWebsite = m_status->fromWebsite(id, now);
+		facts.fileMissing = it->kind == Item::File && !fileExists(it->path);
+		facts.sceneMissing = it->kind == Item::Live && !scenes.contains(it->scene);
+		facts.overlaps = overlaps.contains(id);
+		facts.noLength = it->durationMs <= 0;
+		const Rundown::RowAir row =
+			Rundown::rowAir(id == onAirId, m_engine->mode() == PlayoutEngine::Mode::Filler, m_engine->stalled());
+		const QStringList states = Rundown::stateWords(row, facts);
 		QColor color;
-		const bool problem[3] = {it->kind == Item::File && !fileExists(it->path), overlaps.contains(id),
-					 it->durationMs <= 0};
-		const bool noScene = it->kind == Item::Live && !scenes.contains(it->scene);
-		const bool cannotOpen = id == onAirId && m_engine->stalled();
-		if (cannotOpen) {
-			states << "Cannot open the file, trying again";
-			color = QColor(230, 140, 40);
-		} else if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
-			states << "On air";
+		if (row == Rundown::RowAir::Playing)
 			color = QColor(60, 170, 90);
-		} else if (it->durationMs > 0 && it->airEndMs() <= now) {
-			states << "Aired";
-		} else if (nextItem && nextItem->id == id) {
-			states << "Next";
-		}
-		if (m_status->fromWebsite(id, now))
-			states << "From website";
-		if (problem[0])
-			states << "File missing";
-		if (noScene)
-			states << "Scene missing";
-		if (problem[1])
-			states << "Overlaps";
-		if (problem[2])
-			states << "Set length";
-		if (problem[0] || problem[1] || problem[2] || noScene || cannotOpen)
+		else if (row != Rundown::RowAir::No || facts.fileMissing || facts.sceneMissing || facts.overlaps || facts.noLength)
 			color = QColor(230, 140, 40);
-		else if (!color.isValid() && m_status->fromWebsite(id, now))
+		else if (facts.fromWebsite)
 			color = QColor(70, 140, 220);
 		auto *stateCell = m_table->item(r, ColState);
 		if (stateCell) {

@@ -253,6 +253,43 @@ QList<Item> Rundown::dayView(const QDate &day, qint64 now) const
 	return out;
 }
 
+Rundown::RowAir Rundown::rowAir(bool engineItem, bool fillerOn, bool stalled)
+{
+	if (!engineItem)
+		return RowAir::No;
+	if (fillerOn)
+		return RowAir::Filler; // `stalled` is then about the filler, not this item
+	return stalled ? RowAir::Opening : RowAir::Playing;
+}
+
+QStringList Rundown::stateWords(RowAir air, const RowFacts &f)
+{
+	QStringList words;
+	if (air == RowAir::Playing)
+		words << "On air";
+	else if (air == RowAir::Opening)
+		words << "Cannot open the file, trying again";
+	else if (air == RowAir::Filler)
+		words << "Not playing, filler on air";
+	else if (f.ended)
+		words << "Aired";
+	else if (f.isNext)
+		words << "Next";
+	if (f.fromWebsite)
+		words << "From website";
+	if (air == RowAir::Playing || air == RowAir::Opening)
+		return words;
+	if (f.fileMissing)
+		words << "File missing";
+	if (f.sceneMissing)
+		words << "Scene missing";
+	if (f.overlaps)
+		words << "Overlaps";
+	if (f.noLength)
+		words << "Set length";
+	return words;
+}
+
 qint64 Rundown::retryGapMs(int tries, qint64 first, qint64 cap)
 {
 	return std::min(cap, first << std::clamp(tries, 0, 16));

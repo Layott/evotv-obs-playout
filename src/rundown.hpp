@@ -156,6 +156,21 @@ public:
 	QList<Item> dayView(const QDate &day, qint64 now) const;
 	// A day list showing today follows the date over midnight; one the operator moved to another day stays there.
 	static QDate followDay(const QDate &shown, const QDate &oldToday, const QDate &newToday);
+	// What the engine is doing with one row of the day list.
+	enum class RowAir {
+		No,      // not the item the engine is on
+		Playing, // it is on air
+		Opening, // it is on the player, which has not opened the file yet
+		Filler   // it is due, it could not play, the filler is on air instead
+	};
+	struct RowFacts {
+		bool ended = false, isNext = false, fromWebsite = false;
+		bool fileMissing = false, sceneMissing = false, overlaps = false, noLength = false;
+	};
+	static RowAir rowAir(bool engineItem, bool fillerOn, bool stalled);
+	// The words in the State column. The item that is on air carries no problem word, whatever a file check says
+	// at that moment (a USB or network drive can blink while the file is playing).
+	static QStringList stateWords(RowAir air, const RowFacts &f);
 	// The wait before trying something again after `tries` tries: first, then twice as long each time, up to cap.
 	static qint64 retryGapMs(int tries, qint64 first, qint64 cap);
 	// A file path worked out from the shared media list (a website item whose file was found, or lost). Like a
