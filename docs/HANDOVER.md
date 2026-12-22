@@ -490,3 +490,29 @@ sync-privacy, https (real host), package, guide, installer, a clean install and 
 25/25. Not run: `publish-multi` (needs a destination removed by hand; publisher code unchanged). `check.mjs
 websocket-off` was already failing on dev because of a comment in `src/updater.cpp`; reworded. To ship on the owner's
 word: merge the PR to dev, PR dev to main, `gh release create v0.4.1 "<Revision 6 zip>" --target main`.
+
+### Review of PR 12 (22 December 2026): Revision 7 replaces Revision 6
+
+Fixed on the same branch:
+- Reopening every 5 s destroyed a player a slow disk or share was still opening (the destroy waits for the open, on the
+  graphics thread). Waits are now 5, 10, 20, then 30 s (`Rundown::retryGapMs`).
+- A late file that was still being written replaced the filler with black. It is now opened on the idle player and the
+  filler stays until it can be read (`takeWhenReady`; restart proof `waiting`, fails on Revision 6).
+- A missing shared folder started one more 15 s scan chain at every other scan, and was asked about on the UI thread.
+  One timer now, 15 s up to 2 min, checked in the scan thread.
+- Unread lengths were asked about every 5 s for ever. Now 5 s up to 60 s per item.
+- The day list moving at midnight under an open box made Clear day, Copy day and Copy time range act on the new day.
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 7, 22 December 2026/EVO TV Playout.zip`, 39,770,792 bytes,
+SHA-256 D179694899E906B3493AAA0CA6E1BC7C67A2A3C84D2853D47D95A3130C669FBA. NOT released. Release this one, not Revision 6.
+
+Passed: unit 627, publish 147, sync 192, restart 7/7, takes, live, now airing, secret, resume, sync-live,
+sync-privacy, websocket-off, contract, dashes, ui-rules, package, guide, installer, update 0.4.0 to 0.4.1 25/25.
+Not rerun after these changes: publish-legacy, publish-multi, https (that code is unchanged).
+
+`check black` over four runs of the live test: two clean (new DLL and Revision 6 DLL), one with 2 black frames at the
+return from a live scene to a file (cause not found; that pre-roll code is unchanged), one with 11 s black in the gaps
+while the PC lost 12.8% of frames to rendering lag (CPU 100% from other work). Watch the live return on the office PC.
+
+Still open: a file on air that will not open shows black, not the filler. A half written MP4 with the index at the
+front can still open early; it is taken again when it runs out.

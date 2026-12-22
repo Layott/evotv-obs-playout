@@ -346,3 +346,13 @@ ABANDON: G67 the Windows permission prompt (UAC) of an all users install needs a
   CHECK: node tools/check.mjs update-e2e
   EXPECT: OK update-e2e
   EVIDENCE: 25 of 25, old side installed by the Revision 5 Setup
+
+- [x] G74: A late file that is still being written leaves the filler on air and plays once whole (review of PR 12)
+  CHECK: node tools/check.mjs restart
+  EXPECT: OK restart
+  EVIDENCE: restart-test.mjs 'waiting' PASS on the final dll, FAIL on the Revision 6 dll (player on air, state ENDED, black)
+
+- [x] G75: Package Revision 7 built from the final dll, installed, and updated to from the released 0.4.0
+  CHECK: node tools/check.mjs package installer update-e2e
+  EXPECT: OK update-e2e
+  EVIDENCE: 39770792 bytes, SHA-256 D1796948...9FBA; dll 152A5B27 in the zip and in build_x64; update-e2e 25 of 25
