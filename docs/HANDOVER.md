@@ -516,3 +516,16 @@ while the PC lost 12.8% of frames to rendering lag (CPU 100% from other work). W
 
 Still open: a file on air that will not open shows black, not the filler. A half written MP4 with the index at the
 front can still open early; it is taken again when it runs out.
+
+### Bug 19 clarified by the owner (22 December 2026): Revision 8 replaces Revision 7
+
+The owner: "not streamed or something, there is an option for that I think that appears ... under state". The State
+words are now decided in one place (`Rundown::stateWords`). The item on air says "On air" (with "From website") and
+never "File missing", "Set length", "Overlaps" or "Scene missing"; an item the filler covers says "Not playing, filler
+on air" plus why. Unit 640; five deliberate breaks each failed it. Not looked at in the dock by hand. A programme that
+failed and whose time has passed still says "Aired": the plugin keeps no record of what really played.
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 8, 22 December 2026/EVO TV Playout.zip`, 39,771,392 bytes,
+SHA-256 83A8834F37EDEE7C11E3C4485023AF36E3C72966CF7E796F28C9C2EAE3ACBA14. NOT released. **Release this one.** Passed on
+its dll: restart 7/7, unit, publish 147, sync 192, package, guide, installer, update 0.4.0 to 0.4.1 25/25, dashes,
+ui-rules, contract. The live, resume and two-way sync runs were on Revision 7's dll (only the State column changed).

@@ -21,6 +21,7 @@ What has been built, when it was asked, and where the ask came from (owner rule,
 | Failed loads retried, unread lengths read later, Add files waits for lengths (0.4.1) | 22 December 2026 | owner, in session, pasted office PC bug report "Video Processing Issues" (inbox #18) | 22 December 2026, branch fix/restart-bugs-v041, not released | `src/`, `tests/`, `tools/restart-test.mjs` |
 | Day list follows midnight and shows the programme carried over (0.4.1) | 22 December 2026 | owner, in session, pasted office PC bug report "Incorrect 'Not Aired' Status" (inbox #19) | 22 December 2026, branch fix/restart-bugs-v041, not released | `src/`, `tests/`, `tools/restart-test.mjs` |
 | Review fixes to 0.4.1: growing retry waits, filler stays while a late file cannot be read, one missing folder timer, copy and clear keep their day | 22 December 2026 | team lead, review of PR 12 | 22 December 2026, Revision 7, not released | `src/`, `tests/`, `tools/restart-test.mjs` |
+| State column truthful for the item on air, and says when the filler covers it (0.4.1) | 22 December 2026 | owner, in session, clarification of inbox #19, relayed by the team lead | 22 December 2026, Revision 8, not released | `src/`, `tests/` |
 
 
 ## Tools installed for this work

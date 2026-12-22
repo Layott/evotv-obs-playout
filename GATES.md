@@ -356,3 +356,13 @@ ABANDON: G67 the Windows permission prompt (UAC) of an all users install needs a
   CHECK: node tools/check.mjs package installer update-e2e
   EXPECT: OK update-e2e
   EVIDENCE: 39770792 bytes, SHA-256 D1796948...9FBA; dll 152A5B27 in the zip and in build_x64; update-e2e 25 of 25
+
+- [x] G76: The item on air is never shown with a problem word; a fallback to the filler is said plainly (inbox 19)
+  CHECK: node tools/check.mjs unit
+  EXPECT: OK unit
+  EVIDENCE: unit 640; five breaks of the rule each failed one check
+
+- [x] G77: Package Revision 8 built from the final dll, installed, and updated to from the released 0.4.0
+  CHECK: node tools/check.mjs package installer update-e2e
+  EXPECT: OK update-e2e
+  EVIDENCE: 39771392 bytes, SHA-256 83A8834F...BA14; dll 02BEA248 in the zip and in build_x64; update-e2e 25 of 25
