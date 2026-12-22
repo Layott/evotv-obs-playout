@@ -17,6 +17,7 @@
 #include "clock-check.hpp"
 #include "dialogs.hpp"
 #include "library-service.hpp"
+#include "media-probe.hpp"
 #include "sync-service.hpp"
 #include "now-airing.hpp"
 #include "playout-dock.hpp"
@@ -50,6 +51,8 @@ struct Plugin {
 	QTimer *recoverTimer = nullptr;
 	QTimer *stableTimer = nullptr; // streaming stayed up long enough: the crash streak is over
 	QTimer *saveTimer = nullptr;
+	QTimer *lengthTimer = nullptr;
+	QSet<QString> lengthReading; // items whose length is being read right now
 	QString rundownPath, settingsPath;
 	bool dockMade = false;
 	bool blockSave = false; // the rundown file could not be read or set aside: never overwrite it
@@ -169,11 +172,6 @@ void makeDock()
 		return;
 	g->dockMade = true;
 	g->dock = new PlayoutDock(g->rundown, &g->settings, g->engine, g->clock, g->publishStatus, g->updater);
-	if (!g->notice.isEmpty()) {
-		const QString msg = g->notice;
-		g->notice.clear();
-		QTimer::singleShot(0, g->dock, [msg] { QMessageBox::warning(g->dock, "EVO TV Playout", msg); });
-	}
 	QObject::connect(g->dock, &PlayoutDock::gapMinutesChanged, g->dock, []() { saveSettings(); });
 	obs_frontend_add_dock_by_id("evotv-playout", "EVO TV Playout", g->dock);
 	QObject::connect(g->dock, &PlayoutDock::settingsChanged, g->dock, []() {
@@ -190,6 +188,34 @@ void makeDock()
 		QObject::connect(act, &QAction::triggered, g->dock, [] { g->dock->openSettings(); });
 }
 
+void showNotice()
+{
+	if (!g->dock || g->notice.isEmpty())
+		return;
+	const QString msg = g->notice;
+	g->notice.clear();
+	QTimer::singleShot(0, g->dock, [msg] { QMessageBox::warning(g->dock, "EVO TV Playout", msg); });
+}
+
+// Items with no length (the file could not be read when it was added) are read again until it can.
+void readMissingLengths()
+{
+	for (const Item &it : g->rundown->lengthsToRead()) {
+		if (g->lengthReading.contains(it.id) || !QFileInfo::exists(it.path))
+			continue;
+		g->lengthReading.insert(it.id);
+		const QString id = it.id;
+		MediaProbe::probe(it.path, g->lengthTimer, [id](qint64 ms) {
+			if (!g)
+				return;
+			g->lengthReading.remove(id);
+			if (g->rundown->fillLength(id, ms))
+				blog(LOG_INFO, "[evotv-playout] length read item=%s length=%lld", id.toUtf8().constData(),
+				     static_cast<long long>(ms));
+		});
+	}
+}
+
 void onFrontendEvent(enum obs_frontend_event e, void *)
 {
 	if (!g)
@@ -197,6 +223,9 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 	switch (e) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		makeDock();
+		showNotice();
+		readMissingLengths();
+		g->lengthTimer->start();
 		if (g->settings.automation)
 			g->engine->setAutomation(true);
 		else
@@ -270,6 +299,7 @@ void onFrontendEvent(enum obs_frontend_event e, void *)
 			g->nowAiring->waitOffAir(1000);
 		}
 		g->engine->shutdown();
+		g->lengthTimer->stop();
 		g->updater->shutdown();
 		g->library->shutdown(); // a scan thread must not outlive the plugin
 		saveRundown();
@@ -358,7 +388,14 @@ bool obs_module_load(void)
 			applyStartupShortcut(); // the shortcut's --startstreaming follows the automation switch
 	});
 
+	g->lengthTimer = new QTimer;
+	g->lengthTimer->setInterval(5000);
+	QObject::connect(g->lengthTimer, &QTimer::timeout, [] { readMissingLengths(); });
+
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
+	// The dock is made while OBS loads its modules: OBS puts its docks back where they were right after that, and a
+	// dock added later (at "finished loading") is never put back, so it came up hidden on every start.
+	makeDock();
 	blog(LOG_INFO, "[evotv-playout] loaded version %s", PLUGIN_VERSION);
 	{
 		int keys = 0;

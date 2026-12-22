@@ -453,3 +453,30 @@ already controls the user's account.
   PR dev to main "Release v0.4.0", `gh release create v0.4.0 "release/EVO TV Playout 7 December 2026/Revision 5,
   8 December 2026/EVO TV Playout.zip" --target main`. Every PC on 0.4.0 or later then sees later releases in its dock;
   PCs on 0.3.1 or older need this one installed by hand once (they have no button).
+
+## 0.4.1: four bugs from the office PC (22 December 2026, inbox rows 17 to 20)
+
+Branch `fix/restart-bugs-v041`. Owner pasted four bug reports from the PC that runs the plugin.
+
+| Bug | Root cause | Fix |
+|---|---|---|
+| 20, dock gone after every restart | The dock was added at FINISHED_LOADING. OBS restores its dock layout just before that (`OBSBasic.cpp` `restoreState`), and `obs_frontend_add_dock_by_id` makes a dock hidden and floating | `makeDock()` runs in `obs_module_load`; the load notice still shows at FINISHED_LOADING |
+| 17, files not found after a restart; 18, videos that must be re-added | OBS's media source opens a file on its own thread. A failed open (drive not mounted yet, file still being copied) leaves a dead player: state "playing", length 0, and the same path never reopens it. A file missing at take time was never looked at again; a shared folder absent at start waited 10 minutes | `PlayoutEngine::reloadIfDead` (every 5 s: clear the path, set it again 250 ms later), retake when a missing file appears, `anyFolderMissing` rescans every 15 s |
+| 18, also | A length not read at add time (OK pressed while still reading, or unreadable then) stayed 0 and the item never aired | `Rundown::fillLength` + a 5 s reader in plugin-main; Add files keeps OK disabled ("Reading lengths...", 20 s limit) |
+| 19, "Not Aired" while playing | The plugin has no "Not Aired" text, so this is read as the State column not saying On air. Found: the day list stayed on yesterday after midnight (every row Aired while today's copies played), and an item started before midnight was not in today's list | `Rundown::followDay`, `Rundown::dayView`; a file that will not open says "Cannot open the file, trying again" |
+
+Proof: `node tools/restart-test.mjs` (copy of the portable OBS in `_test/obs-restart`, driven by obs-websocket and UI
+Automation) then `check.mjs restart`: 6 of 6 on 0.4.1, 0 of 6 on the 0.4.0 code. Unit 622, sync 192; the new unit checks
+were each broken on purpose and failed.
+
+Wrong turn: the first reload set the path to empty and back in one go. OBS applies a video source's settings on its next
+frame, so the two merged into "same path" and nothing reopened. It needs the 250 ms gap.
+
+Not reproduced: the office PC's exact "Not Aired" wording (ask for a screenshot of the dock); the midnight rollover was
+proved by unit test only (the test does not move the PC clock); the "Reading lengths..." button has no automated test
+(a 30 s clip is read at once).
+
+Office PC to check: after installing 0.4.1, open the dock once (Docks > EVO TV Playout), restart OBS and see that it
+stays; note whether videos sit on a USB or network drive; look for "did not open, opening it again" in the OBS log.
+
+`tools/update-test.mjs --from "<released 0.4.0 zip>" --old 0.4.0` proves the real step from what PCs have now.

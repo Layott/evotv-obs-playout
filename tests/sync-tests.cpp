@@ -999,6 +999,20 @@ static void testReviewFixes()
 	CHECK(probes == 2); // a good measurement is cached
 }
 
+static void testMissingFolder()
+{
+	QTemporaryDir tmp;
+	Sync::SharedFolder here;
+	here.path = tmp.path();
+	Sync::SharedFolder away;
+	away.path = tmp.path() + "/not-mounted-yet";
+	CHECK(!Sync::anyFolderMissing({}));
+	CHECK(!Sync::anyFolderMissing({here}));
+	CHECK(Sync::anyFolderMissing({here, away}));
+	QDir().mkpath(away.path);
+	CHECK(!Sync::anyFolderMissing({here, away}));
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -1014,6 +1028,7 @@ int main(int argc, char **argv)
 	testSettings();
 	testStopAndPrune();
 	testReviewFixes();
+	testMissingFolder();
 	std::printf("OK sync %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

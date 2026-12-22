@@ -35,6 +35,7 @@ public:
 	bool acceptedBy(const QString &destId) const;
 	bool ready() const { return m_index.ready; }
 	static constexpr int kEveryMs = 10 * 60 * 1000;
+	static constexpr int kMissingRetryMs = 15 * 1000; // a shared folder is not there yet
 	static constexpr int kDebounceMs = 4000;
 
 signals:

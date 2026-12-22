@@ -218,6 +218,46 @@ bool Rundown::learnFileLength(const QString &id, qint64 lengthMs)
 	return true;
 }
 
+bool Rundown::fillLength(const QString &id, qint64 lengthMs)
+{
+	const int i = indexOf(id);
+	if (i < 0 || m_items[i].kind != Item::File || lengthMs <= 0 || m_items[i].fileLengthMs > 0)
+		return false;
+	Item &it = m_items[i];
+	it.fileLengthMs = lengthMs;
+	if (it.durationMs <= 0 && it.playLenMs() > 0) {
+		it.durationMs = it.playLenMs();
+		it.updatedAtMs = stamp();
+	}
+	emitDays({dayOf(it.startMs)});
+	return true;
+}
+
+QList<Item> Rundown::lengthsToRead() const
+{
+	QList<Item> out;
+	for (const Item &it : m_items)
+		if (it.kind == Item::File && it.fileLengthMs <= 0 && !it.path.isEmpty())
+			out << it;
+	return out;
+}
+
+QList<Item> Rundown::dayView(const QDate &day, qint64 now) const
+{
+	QList<Item> out = itemsOnDay(day);
+	if (day == dayOf(now)) {
+		const auto cur = onAirAt(now);
+		if (cur && dayOf(cur->startMs) < day)
+			out.prepend(*cur);
+	}
+	return out;
+}
+
+QDate Rundown::followDay(const QDate &shown, const QDate &oldToday, const QDate &newToday)
+{
+	return shown == oldToday ? newToday : shown;
+}
+
 bool Rundown::resolveFile(const QString &id, const QString &path, qint64 fileLengthMs)
 {
 	const int i = indexOf(id);

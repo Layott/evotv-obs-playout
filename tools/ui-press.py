@@ -2,6 +2,7 @@
 # click can land in another window and nothing else on the desktop is read. Used by tools/update-test.mjs.
 #   _test/uia-venv/Scripts/python.exe -I tools/ui-press.py --window "EVO TV Playout update" --button "Install and restart OBS"
 #   ... --window-prefix "OBS 33.0.3" --list        names of every control in that window (one per line)
+#   ... --window-prefix "OBS 33.0.3" --close       closes that window (a clean OBS exit)
 #   ... --window-prefix "OBS 33.0.3" --open-dock "EVO TV Playout"   ticks that dock in OBS's Docks menu (a plugin's dock
 #       starts hidden in OBS 33 until someone opens it there)
 # Needs the test venv: python -m venv _test/uia-venv; _test/uia-venv/Scripts/python.exe -m pip install uiautomation==2.0.29
@@ -31,6 +32,7 @@ def main():
     ap.add_argument("--window-prefix")
     ap.add_argument("--button")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--close", action="store_true")
     ap.add_argument("--open-dock")
     ap.add_argument("--timeout", type=float, default=10)
     a = ap.parse_args()
@@ -42,6 +44,10 @@ def main():
     if not win:
         print("no window " + repr(a.window or a.window_prefix + "..."))
         return 1
+    if a.close:  # the main window closes OBS the way a person does, so it saves its layout
+        win.GetWindowPattern().Close()
+        print("closed " + a.window_prefix)
+        return 0
     if a.open_dock:
         menu = win.MenuItemControl(Name="Docks")
         if not menu.Exists(a.timeout, 0.25):

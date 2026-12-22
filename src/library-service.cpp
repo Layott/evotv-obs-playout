@@ -149,6 +149,9 @@ void LibraryService::scanned(const Sync::LibraryIndex &idx, const QStringList &d
 	if (m_scanAgain) {
 		m_scanAgain = false;
 		m_debounce.start();
+	} else if (Sync::anyFolderMissing(m_settings->sharedFolders)) {
+		// The folder watcher cannot watch a folder that is not there, so look again soon.
+		QTimer::singleShot(kMissingRetryMs, this, &LibraryService::scan);
 	}
 }
 

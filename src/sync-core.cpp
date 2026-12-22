@@ -704,6 +704,14 @@ int pruneState(SyncState &st, const Rundown &rd)
 	return n;
 }
 
+bool anyFolderMissing(const QList<SharedFolder> &folders)
+{
+	for (const SharedFolder &f : folders)
+		if (!QDir(f.path).exists())
+			return true;
+	return false;
+}
+
 int resolveFiles(Rundown &rd, const LibraryIndex &lib)
 {
 	if (!lib.ready)

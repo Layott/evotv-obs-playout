@@ -91,6 +91,8 @@ private:
 	bool m_building = false;
 	QComboBox *m_mode;
 	QTimeEdit *m_time;
+	QPushButton *m_ok = nullptr;
+	bool m_waitOver = false; // a read that never ends must not keep the dialog from being closed with OK
 };
 
 // Copy day (range=false) and Copy time range (range=true).

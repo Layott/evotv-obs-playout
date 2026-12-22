@@ -62,7 +62,7 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 			 QWidget *parent)
 	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_status(status), m_clockCk(clock), m_updater(updater)
 {
-	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
+	m_day = m_today = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
 
 	// On-air strip
@@ -346,7 +346,7 @@ void PlayoutDock::rebuild()
 	m_building = true;
 	const QStringList keep = selectedIds();
 	m_exists.clear();
-	const QList<Item> items = m_rd->itemsOnDay(m_day);
+	const QList<Item> items = m_rd->dayView(m_day, QDateTime::currentMSecsSinceEpoch());
 	m_table->setRowCount(items.size());
 	for (int r = 0; r < items.size(); ++r) {
 		const Item &it = items[r];
@@ -382,6 +382,14 @@ void PlayoutDock::refreshStates()
 	if (m_building)
 		return;
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	if (const QDate today = m_rd->dayOf(now); today != m_today) {
+		const QDate shown = Rundown::followDay(m_day, m_today, today);
+		m_today = today;
+		if (shown != m_day) {
+			setDay(shown); // rebuilds, which comes back here
+			return;
+		}
+	}
 	if (++m_tickCount % 5 == 0)
 		m_exists.clear();
 	const QSet<QString> overlaps = m_rd->overlappingIds();
@@ -402,7 +410,11 @@ void PlayoutDock::refreshStates()
 		const bool problem[3] = {it->kind == Item::File && !fileExists(it->path), overlaps.contains(id),
 					 it->durationMs <= 0};
 		const bool noScene = it->kind == Item::Live && !scenes.contains(it->scene);
-		if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
+		const bool cannotOpen = id == onAirId && m_engine->stalled();
+		if (cannotOpen) {
+			states << "Cannot open the file, trying again";
+			color = QColor(230, 140, 40);
+		} else if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
 			states << "On air";
 			color = QColor(60, 170, 90);
 		} else if (it->durationMs > 0 && it->airEndMs() <= now) {
@@ -420,7 +432,7 @@ void PlayoutDock::refreshStates()
 			states << "Overlaps";
 		if (problem[2])
 			states << "Set length";
-		if (problem[0] || problem[1] || problem[2] || noScene)
+		if (problem[0] || problem[1] || problem[2] || noScene || cannotOpen)
 			color = QColor(230, 140, 40);
 		else if (!color.isValid() && m_status->fromWebsite(id, now))
 			color = QColor(70, 140, 220);

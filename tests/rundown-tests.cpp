@@ -717,6 +717,43 @@ static void testSync()
 	CHECK(!fl.fromJson("{\"format\":\"evotv-playout-rundown\",\"version\":4,\"items\":[]}", &err));
 }
 
+// The rules behind the 0.4.1 fixes: a length read later, the day list at midnight (inbox 17 to 20).
+static void testRestartFixes()
+{
+	std::printf("-- restart fixes\n");
+	Rundown r(QTimeZone::utc());
+	const QDate d(2026, 12, 21);
+
+	Item noLen = mk(r, d, "10:00", 0, "copying");
+	noLen.inPointMs = 2 * MIN;
+	const QString a = r.add(noLen);
+	Item typed = mk(r, d, "12:00", 15, "typed");
+	const QString b = r.add(typed);
+	CHECK(r.lengthsToRead().size() == 2);
+	r.setNowForTests(r.toMs(d, QTime(9, 0)));
+	CHECK(!r.fillLength(a, 0));
+	CHECK(r.fillLength(a, 32 * MIN));
+	CHECK(r.find(a)->fileLengthMs == 32 * MIN);
+	CHECK(r.find(a)->durationMs == 30 * MIN); // from the in point to the end
+	CHECK(r.find(a)->updatedAtMs == r.toMs(d, QTime(9, 0)));
+	CHECK(!r.fillLength(a, 50 * MIN)); // once
+	CHECK(r.fillLength(b, 60 * MIN));
+	CHECK(r.find(b)->durationMs == 15 * MIN); // a length the operator set stays
+	CHECK(r.lengthsToRead().isEmpty());
+
+	// Today's list also shows what started yesterday and is still on air.
+	const QDate next = d.addDays(1);
+	r.add(mk(r, d, "23:30", 90, "over midnight"));
+	r.add(mk(r, next, "03:00", 30, "morning"));
+	CHECK(titles(r.dayView(next, r.toMs(next, QTime(0, 10)))) == QStringList({"over midnight", "morning"}));
+	CHECK(titles(r.dayView(next, r.toMs(next, QTime(2, 0)))) == QStringList({"morning"}));  // it has ended
+	CHECK(titles(r.dayView(next, r.toMs(d, QTime(23, 45)))) == QStringList({"morning"}));   // not today yet
+	CHECK(titles(r.dayView(d, r.toMs(d, QTime(23, 45)))).count("over midnight") == 1);      // never twice
+
+	CHECK(Rundown::followDay(d, d, next) == next);                        // showing today: moves on
+	CHECK(Rundown::followDay(d.addDays(-3), d, next) == d.addDays(-3));   // looking elsewhere: stays
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -725,6 +762,7 @@ int main(int argc, char **argv)
 	testZone(QTimeZone("America/New_York"), "America/New_York");
 	testDst();
 	testCorrupt();
+	testRestartFixes();
 	testInOut();
 	testPlanning(QTimeZone("Africa/Lagos"), "Africa/Lagos");
 	testPlanning(QTimeZone::utc(), "UTC");

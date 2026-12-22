@@ -145,6 +145,17 @@ public:
 	// The measured length of a file, learned on air. A measurement, not an edit: updatedAt stays as it was, so it
 	// can never win a later two way sync against what a person changed.
 	bool learnFileLength(const QString &id, qint64 lengthMs);
+	// A length that could not be read when the file was added (still being copied, a drive not ready, OK pressed
+	// while it was still being read), read now. A file item with no slot length gets the part between in and out as
+	// its slot, so it can air; that changes the programme, so it is stamped.
+	bool fillLength(const QString &id, qint64 lengthMs);
+	// File items that still have no length: the ones to read again.
+	QList<Item> lengthsToRead() const;
+	// What the day list shows: the day's items, and on today also the item that started before midnight and is
+	// still on air, so what is playing is always in the list.
+	QList<Item> dayView(const QDate &day, qint64 now) const;
+	// A day list showing today follows the date over midnight; one the operator moved to another day stays there.
+	static QDate followDay(const QDate &shown, const QDate &oldToday, const QDate &newToday);
 	// A file path worked out from the shared media list (a website item whose file was found, or lost). Like a
 	// measured length it is not an edit: updatedAt stays as it was.
 	bool resolveFile(const QString &id, const QString &path, qint64 fileLengthMs);

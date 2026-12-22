@@ -521,7 +521,7 @@ void Updater::launchHelper()
 	QFile::remove(j.resultFile);
 	QFile::remove(j.setupLog);
 	qint64 helperPid = 0;
-	// The helper must not inherit OBS's handles: it held obs-websocket's listening socket open, so OBS could not finish
+	// The helper must not inherit OBS's handles: it held a listening socket of OBS open, so OBS could not finish
 	// exiting while the helper waited for it to exit (both waited 10 minutes, found by tools/update-test.mjs).
 	QProcess launcher;
 	launcher.setProgram(helper);
