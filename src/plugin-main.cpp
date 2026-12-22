@@ -53,6 +53,7 @@ struct Plugin {
 	QTimer *saveTimer = nullptr;
 	QTimer *lengthTimer = nullptr;
 	QSet<QString> lengthReading; // items whose length is being read right now
+	QHash<QString, QPair<int, qint64>> lengthWait; // item: tries so far, when to try again
 	QString rundownPath, settingsPath;
 	bool dockMade = false;
 	bool blockSave = false; // the rundown file could not be read or set aside: never overwrite it
@@ -200,8 +201,16 @@ void showNotice()
 // Items with no length (the file could not be read when it was added) are read again until it can.
 void readMissingLengths()
 {
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	for (const Item &it : g->rundown->lengthsToRead()) {
-		if (g->lengthReading.contains(it.id) || !QFileInfo::exists(it.path))
+		if (g->lengthReading.contains(it.id))
+			continue;
+		// A file that stays unreadable, or on a share that is gone, is asked about less and less often.
+		QPair<int, qint64> &wait = g->lengthWait[it.id];
+		if (now < wait.second)
+			continue;
+		wait.second = now + Rundown::retryGapMs(wait.first++, 5000, 60000);
+		if (!QFileInfo::exists(it.path))
 			continue;
 		g->lengthReading.insert(it.id);
 		const QString id = it.id;

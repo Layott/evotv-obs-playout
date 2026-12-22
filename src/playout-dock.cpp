@@ -594,32 +594,34 @@ static bool confirmCopy(QWidget *parent, const QString &title, const CopyPreview
 
 void PlayoutDock::copyDay()
 {
-	CopyDialog dlg(m_rd, m_day, false, this);
+	const QDate day = m_day; // the list may move on at midnight while the box is open
+	CopyDialog dlg(m_rd, day, false, this);
 	if (dlg.exec() != QDialog::Accepted)
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
 		return;
 	CopyPreview pv;
-	m_rd->copyDay(m_day, t, dlg.mode(), &pv);
+	m_rd->copyDay(day, t, dlg.mode(), &pv);
 	if (!confirmCopy(this, "Copy day", pv, int(t.size()), "day(s)"))
 		return;
-	m_rd->copyDay(m_day, t, dlg.mode());
+	m_rd->copyDay(day, t, dlg.mode());
 }
 
 void PlayoutDock::copyRange()
 {
-	CopyDialog dlg(m_rd, m_day, true, this);
+	const QDate day = m_day;
+	CopyDialog dlg(m_rd, day, true, this);
 	if (dlg.exec() != QDialog::Accepted)
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
 		return;
 	CopyPreview pv;
-	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode(), &pv);
+	m_rd->copyRange(day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode(), &pv);
 	if (!confirmCopy(this, "Copy time range", pv, int(t.size()), "day(s)"))
 		return;
-	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
+	m_rd->copyRange(day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
 }
 
 void PlayoutDock::copyWeek()
@@ -656,13 +658,14 @@ void PlayoutDock::copyMonth()
 
 void PlayoutDock::clearDay()
 {
-	const int n = m_rd->itemsOnDay(m_day).size();
+	const QDate day = m_day;
+	const int n = m_rd->itemsOnDay(day).size();
 	if (n == 0)
 		return;
 	if (QMessageBox::question(this, "Clear day",
-				  QString("Remove all %1 item(s) on %2?").arg(n).arg(m_day.toString("dddd d MMMM"))) ==
+				  QString("Remove all %1 item(s) on %2?").arg(n).arg(day.toString("dddd d MMMM"))) ==
 	    QMessageBox::Yes)
-		m_rd->clearDay(m_day);
+		m_rd->clearDay(day);
 }
 
 void PlayoutDock::openSettings()

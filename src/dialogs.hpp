@@ -92,6 +92,7 @@ private:
 	QComboBox *m_mode;
 	QTimeEdit *m_time;
 	QPushButton *m_ok = nullptr;
+	class QTimer *m_wait = nullptr;
 	bool m_waitOver = false; // a read that never ends must not keep the dialog from being closed with OK
 };
 

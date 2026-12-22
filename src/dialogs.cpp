@@ -382,6 +382,12 @@ AddFilesDialog::AddFilesDialog(Rundown *rd, const QDate &day, std::optional<qint
 	form->addRow("Time", m_time);
 	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	m_ok = bb->button(QDialogButtonBox::Ok);
+	m_wait = new QTimer(this);
+	m_wait->setSingleShot(true);
+	connect(m_wait, &QTimer::timeout, this, [this]() {
+		m_waitOver = true;
+		recompute();
+	});
 	connect(bb, &QDialogButtonBox::accepted, this, [this]() {
 		QStringList bad;
 		for (const FileEntry &e : m_entries) {
@@ -419,10 +425,7 @@ void AddFilesDialog::addPaths(const QStringList &paths)
 {
 	if (!paths.isEmpty()) {
 		m_waitOver = false;
-		QTimer::singleShot(20000, this, [this]() {
-			m_waitOver = true;
-			recompute();
-		});
+		m_wait->start(20000); // counted from the last files picked
 	}
 	for (const QString &path : paths) {
 		FileEntry e;
