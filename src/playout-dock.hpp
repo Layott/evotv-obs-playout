@@ -72,6 +72,7 @@ private:
 	Settings *m_settings;
 	PlayoutEngine *m_engine;
 	QDate m_day;
+	QDate m_today; // the date last seen, so a list showing today moves on at midnight
 	DropTable *m_table;
 	QLabel *m_onAir, *m_next, *m_zone, *m_hint, *m_clockWarn, *m_publish;
 	PublishStatus *m_status;

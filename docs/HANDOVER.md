@@ -453,3 +453,79 @@ already controls the user's account.
   PR dev to main "Release v0.4.0", `gh release create v0.4.0 "release/EVO TV Playout 7 December 2026/Revision 5,
   8 December 2026/EVO TV Playout.zip" --target main`. Every PC on 0.4.0 or later then sees later releases in its dock;
   PCs on 0.3.1 or older need this one installed by hand once (they have no button).
+
+## 0.4.1: four bugs from the office PC (22 December 2026, inbox rows 17 to 20)
+
+Branch `fix/restart-bugs-v041`. Owner pasted four bug reports from the PC that runs the plugin.
+
+| Bug | Root cause | Fix |
+|---|---|---|
+| 20, dock gone after every restart | The dock was added at FINISHED_LOADING. OBS restores its dock layout just before that (`OBSBasic.cpp` `restoreState`), and `obs_frontend_add_dock_by_id` makes a dock hidden and floating | `makeDock()` runs in `obs_module_load`; the load notice still shows at FINISHED_LOADING |
+| 17, files not found after a restart; 18, videos that must be re-added | OBS's media source opens a file on its own thread. A failed open (drive not mounted yet, file still being copied) leaves a dead player: state "playing", length 0, and the same path never reopens it. A file missing at take time was never looked at again; a shared folder absent at start waited 10 minutes | `PlayoutEngine::reloadIfDead` (every 5 s: clear the path, set it again 250 ms later), retake when a missing file appears, `anyFolderMissing` rescans every 15 s |
+| 18, also | A length not read at add time (OK pressed while still reading, or unreadable then) stayed 0 and the item never aired | `Rundown::fillLength` + a 5 s reader in plugin-main; Add files keeps OK disabled ("Reading lengths...", 20 s limit) |
+| 19, "Not Aired" while playing | The plugin has no "Not Aired" text, so this is read as the State column not saying On air. Found: the day list stayed on yesterday after midnight (every row Aired while today's copies played), and an item started before midnight was not in today's list | `Rundown::followDay`, `Rundown::dayView`; a file that will not open says "Cannot open the file, trying again" |
+
+Proof: `node tools/restart-test.mjs` (copy of the portable OBS in `_test/obs-restart`, driven by obs-websocket and UI
+Automation) then `check.mjs restart`: 6 of 6 on 0.4.1, 0 of 6 on the 0.4.0 code. Unit 622, sync 192; the new unit checks
+were each broken on purpose and failed.
+
+Wrong turn: the first reload set the path to empty and back in one go. OBS applies a video source's settings on its next
+frame, so the two merged into "same path" and nothing reopened. It needs the 250 ms gap.
+
+Not reproduced: the office PC's exact "Not Aired" wording (ask for a screenshot of the dock); the midnight rollover was
+proved by unit test only (the test does not move the PC clock); the "Reading lengths..." button has no automated test
+(a 30 s clip is read at once).
+
+Office PC to check: after installing 0.4.1, open the dock once (Docks > EVO TV Playout), restart OBS and see that it
+stays; note whether videos sit on a USB or network drive; look for "did not open, opening it again" in the OBS log.
+
+`tools/update-test.mjs --from "<released 0.4.0 zip>" --old 0.4.0` proves the real step from what PCs have now.
+
+### State at the end of 22 December 2026
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 6, 22 December 2026/EVO TV Playout.zip`, 39,766,604 bytes,
+SHA-256 FD12B2A2FFF7C9CC0B36E141A223F121D6FD8BEBC4AD6D614284E23DC81C26B5. NOT released and not sent. Passed: restart
+6/6, unit 622, publish 147, sync 192, takes, black, live, now airing, secret, resume, publish-legacy, sync-live,
+sync-privacy, https (real host), package, guide, installer, a clean install and uninstall, update 0.4.0 to 0.4.1
+25/25. Not run: `publish-multi` (needs a destination removed by hand; publisher code unchanged). `check.mjs
+websocket-off` was already failing on dev because of a comment in `src/updater.cpp`; reworded. To ship on the owner's
+word: merge the PR to dev, PR dev to main, `gh release create v0.4.1 "<Revision 6 zip>" --target main`.
+
+### Review of PR 12 (22 December 2026): Revision 7 replaces Revision 6
+
+Fixed on the same branch:
+- Reopening every 5 s destroyed a player a slow disk or share was still opening (the destroy waits for the open, on the
+  graphics thread). Waits are now 5, 10, 20, then 30 s (`Rundown::retryGapMs`).
+- A late file that was still being written replaced the filler with black. It is now opened on the idle player and the
+  filler stays until it can be read (`takeWhenReady`; restart proof `waiting`, fails on Revision 6).
+- A missing shared folder started one more 15 s scan chain at every other scan, and was asked about on the UI thread.
+  One timer now, 15 s up to 2 min, checked in the scan thread.
+- Unread lengths were asked about every 5 s for ever. Now 5 s up to 60 s per item.
+- The day list moving at midnight under an open box made Clear day, Copy day and Copy time range act on the new day.
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 7, 22 December 2026/EVO TV Playout.zip`, 39,770,792 bytes,
+SHA-256 D179694899E906B3493AAA0CA6E1BC7C67A2A3C84D2853D47D95A3130C669FBA. NOT released. Release this one, not Revision 6.
+
+Passed: unit 627, publish 147, sync 192, restart 7/7, takes, live, now airing, secret, resume, sync-live,
+sync-privacy, websocket-off, contract, dashes, ui-rules, package, guide, installer, update 0.4.0 to 0.4.1 25/25.
+Not rerun after these changes: publish-legacy, publish-multi, https (that code is unchanged).
+
+`check black` over four runs of the live test: two clean (new DLL and Revision 6 DLL), one with 2 black frames at the
+return from a live scene to a file (cause not found; that pre-roll code is unchanged), one with 11 s black in the gaps
+while the PC lost 12.8% of frames to rendering lag (CPU 100% from other work). Watch the live return on the office PC.
+
+Still open: a file on air that will not open shows black, not the filler. A half written MP4 with the index at the
+front can still open early; it is taken again when it runs out.
+
+### Bug 19 clarified by the owner (22 December 2026): Revision 8 replaces Revision 7
+
+The owner: "not streamed or something, there is an option for that I think that appears ... under state". The State
+words are now decided in one place (`Rundown::stateWords`). The item on air says "On air" (with "From website") and
+never "File missing", "Set length", "Overlaps" or "Scene missing"; an item the filler covers says "Not playing, filler
+on air" plus why. Unit 640; five deliberate breaks each failed it. Not looked at in the dock by hand. A programme that
+failed and whose time has passed still says "Aired": the plugin keeps no record of what really played.
+
+Package: `release/EVO TV Playout 7 December 2026/Revision 8, 22 December 2026/EVO TV Playout.zip`, 39,771,392 bytes,
+SHA-256 83A8834F37EDEE7C11E3C4485023AF36E3C72966CF7E796F28C9C2EAE3ACBA14. NOT released. **Release this one.** Passed on
+its dll: restart 7/7, unit, publish 147, sync 192, package, guide, installer, update 0.4.0 to 0.4.1 25/25, dashes,
+ui-rules, contract. The live, resume and two-way sync runs were on Revision 7's dll (only the State column changed).

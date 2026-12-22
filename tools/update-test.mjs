@@ -45,8 +45,14 @@ const CMAKE = [
 	"C:/Program Files/CMake/bin/cmake.exe",
 ].find(existsSync);
 
-const OLD = JSON.parse(readFileSync(join(ROOT, "buildspec.json"), "utf8")).version;
-const NEW = OLD.replace(/(\d+)$/, (n) => String(Number(n) + 1));
+// --from "<a released zip>" --old 0.4.0: the old side is that release's own Setup (what PCs have now) and the new side is
+// this code, so the proof is the real step. Without it both sides are built from this code.
+const arg = (n) => (process.argv.includes("--" + n) ? process.argv[process.argv.indexOf("--" + n) + 1] : "");
+const FROM = arg("from") ? resolve(arg("from")) : "";
+const CURRENT = JSON.parse(readFileSync(join(ROOT, "buildspec.json"), "utf8")).version;
+const OLD = FROM ? arg("old") : CURRENT;
+const NEW = FROM ? CURRENT : CURRENT.replace(/(\d+)$/, (n) => String(Number(n) + 1));
+if (!OLD) throw new Error("--from needs --old <its version>");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (f) => (existsSync(f) ? createHash("sha256").update(readFileSync(f)).digest("hex") : null);
 const observations = {};
@@ -98,21 +104,31 @@ const oursRunning = () => obsProcesses().filter((p) => p.path.toLowerCase() === 
 if (obsProcesses().length) throw new Error("an obs64.exe is running; close every OBS first (Setup refuses while any OBS runs)");
 
 // ------------------------------------------------------------------------------------------- 1. builds and test releases
-console.log(`building ${OLD} (build_x64) and ${NEW} (_test/update-build) ...`);
+console.log(FROM ? `building ${NEW} (build_x64); ${OLD} comes from ${FROM}` : `building ${OLD} (build_x64) and ${NEW} (_test/update-build) ...`);
 sh(CMAKE, ["--build", join(ROOT, "build_x64"), "--config", "RelWithDebInfo", "--target", "evotv-playout", "evotv-playout-updater"]);
 const NEWBUILD = join(T, "update-build");
-if (!existsSync(join(NEWBUILD, "CMakeCache.txt")))
+if (!FROM && !existsSync(join(NEWBUILD, "CMakeCache.txt")))
 	sh(CMAKE, ["-S", ROOT, "-B", NEWBUILD, "-G", "Visual Studio 18 2026", "-A", "x64", "-DENABLE_FRONTEND_API=ON", "-DENABLE_QT=ON", "-DEVOTV_TEST_VERSION=" + NEW]);
-sh(CMAKE, ["--build", NEWBUILD, "--config", "RelWithDebInfo", "--target", "evotv-playout", "evotv-playout-updater"]);
-const dllOf = (v) => (v === OLD ? join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout.dll") : join(NEWBUILD, "RelWithDebInfo", "evotv-playout.dll"));
-const helperOf = (v) => (v === OLD ? join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout-updater.exe") : join(NEWBUILD, "RelWithDebInfo", "evotv-playout-updater.exe"));
+if (!FROM) sh(CMAKE, ["--build", NEWBUILD, "--config", "RelWithDebInfo", "--target", "evotv-playout", "evotv-playout-updater"]);
+const BUILT = FROM ? join(ROOT, "build_x64", "RelWithDebInfo") : join(NEWBUILD, "RelWithDebInfo");
+const dllOf = (v) => (v === NEW ? join(BUILT, "evotv-playout.dll") : join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout.dll"));
+const helperOf = (v) => (v === NEW ? join(BUILT, "evotv-playout-updater.exe") : join(ROOT, "build_x64", "RelWithDebInfo", "evotv-playout-updater.exe"));
 if (!readFileSync(dllOf(NEW)).includes(Buffer.from(NEW + "\0"))) throw new Error("the throwaway build does not carry version " + NEW);
 const zipOf = (v) => join(T, "update-feed", "v" + v, "EVO.TV.Playout.zip");
-for (const v of [OLD, NEW]) {
+for (const v of FROM ? [NEW] : [OLD, NEW]) {
 	console.log("packaging test release " + v + " ...");
 	sh("node", [join(ROOT, "tools", "package.mjs"), "--version", v, "--dll", dllOf(v), "--helper", helperOf(v), "--out-zip", zipOf(v)]);
 }
-const SETUP_OLD = join(T, "package-build-test-" + OLD, "setup", `EVO TV Playout Setup ${OLD}.exe`);
+let SETUP_OLD = join(T, "package-build-test-" + OLD, "setup", `EVO TV Playout Setup ${OLD}.exe`);
+if (FROM) {
+	const dir = join(T, "update-from");
+	rmSync(dir, { recursive: true, force: true });
+	mkdirSync(dir, { recursive: true });
+	sh((process.env.SystemRoot || "C:/Windows") + "/System32/tar.exe", ["-xf", FROM, "-C", dir]);
+	const found = readdirSync(dir, { recursive: true }).find((f) => String(f).endsWith(".exe") && String(f).includes("Setup " + OLD));
+	if (!found) throw new Error("no Setup " + OLD + " in " + FROM);
+	SETUP_OLD = join(dir, String(found));
+}
 const NEW_ZIP = readFileSync(zipOf(NEW));
 const NEW_SHA = createHash("sha256").update(NEW_ZIP).digest("hex");
 
@@ -144,8 +160,8 @@ writeFileSync(join(CFG, "plugin_config", "obs-websocket", "config.json"),
 
 const setupLog = join(T, "update-install-old.log");
 const inst = spawnSync(SETUP_OLD, ["/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", `/OBSDIR=${OBS}`, `/LOG=${setupLog}`], { encoding: "utf8", timeout: 180000 });
-const oldDllSha = sha(dllOf(OLD));
-note("old-installed", inst.status === 0 && sha(DLL_OUT) === oldDllSha && existsSync(HELPER_OUT) && regAppPath() !== null,
+const oldDllSha = FROM ? sha(DLL_OUT) : sha(dllOf(OLD));
+note("old-installed", inst.status === 0 && sha(DLL_OUT) === oldDllSha && oldDllSha !== sha(dllOf(NEW)) && existsSync(HELPER_OUT) && regAppPath() !== null,
 	`Setup ${OLD} /CURRENTUSER /OBSDIR exit ${inst.status}, dll ${sha(DLL_OUT)?.slice(0, 12)}, helper in data folder ${existsSync(HELPER_OUT)}`);
 if (!observations["old-installed"]) throw new Error("could not install the old version");
 
@@ -417,7 +433,7 @@ async function finish() {
 	}
 	note("uninstalled-after", regAppPath() === null && !existsSync(DLL_OUT) && existsSync(join(PCFG, "rundown.json")), "per user uninstall entry gone, plugin removed, schedule kept by the uninstaller's default");
 	const ok = Object.values(observations).every((v) => v === true);
-	writeFileSync(join(T, "update-e2e.json"), JSON.stringify({ at: new Date().toISOString(), oldVersion: OLD, newVersion: NEW, oldDllSha, newDllSha: sha(dllOf(NEW)), newZipSha: NEW_SHA, observations, details, shots }, null, 2));
+	writeFileSync(join(T, "update-e2e.json"), JSON.stringify({ at: new Date().toISOString(), from: FROM ? FROM.slice(ROOT.length + 1) : "", oldVersion: OLD, newVersion: NEW, oldDllSha, newDllSha: sha(dllOf(NEW)), newZipSha: NEW_SHA, observations, details, shots }, null, 2));
 	console.log(ok && result === 0 ? `OK update-test ${Object.keys(observations).length} observations` : "FAIL update-test");
 	process.exit(ok && result === 0 ? 0 : 1);
 }

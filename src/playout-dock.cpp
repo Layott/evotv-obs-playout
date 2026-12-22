@@ -62,7 +62,7 @@ PlayoutDock::PlayoutDock(Rundown *rd, Settings *settings, PlayoutEngine *engine,
 			 QWidget *parent)
 	: QWidget(parent), m_rd(rd), m_settings(settings), m_engine(engine), m_status(status), m_clockCk(clock), m_updater(updater)
 {
-	m_day = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
+	m_day = m_today = m_rd->dayOf(QDateTime::currentMSecsSinceEpoch());
 	auto *lay = new QVBoxLayout(this);
 
 	// On-air strip
@@ -346,7 +346,7 @@ void PlayoutDock::rebuild()
 	m_building = true;
 	const QStringList keep = selectedIds();
 	m_exists.clear();
-	const QList<Item> items = m_rd->itemsOnDay(m_day);
+	const QList<Item> items = m_rd->dayView(m_day, QDateTime::currentMSecsSinceEpoch());
 	m_table->setRowCount(items.size());
 	for (int r = 0; r < items.size(); ++r) {
 		const Item &it = items[r];
@@ -382,6 +382,14 @@ void PlayoutDock::refreshStates()
 	if (m_building)
 		return;
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	if (const QDate today = m_rd->dayOf(now); today != m_today) {
+		const QDate shown = Rundown::followDay(m_day, m_today, today);
+		m_today = today;
+		if (shown != m_day) {
+			setDay(shown); // rebuilds, which comes back here
+			return;
+		}
+	}
 	if (++m_tickCount % 5 == 0)
 		m_exists.clear();
 	const QSet<QString> overlaps = m_rd->overlappingIds();
@@ -397,32 +405,23 @@ void PlayoutDock::refreshStates()
 		const auto it = m_rd->find(id);
 		if (!it)
 			continue;
-		QStringList states;
+		Rundown::RowFacts facts;
+		facts.ended = it->durationMs > 0 && it->airEndMs() <= now;
+		facts.isNext = nextItem && nextItem->id == id;
+		facts.fromWebsite = m_status->fromWebsite(id, now);
+		facts.fileMissing = it->kind == Item::File && !fileExists(it->path);
+		facts.sceneMissing = it->kind == Item::Live && !scenes.contains(it->scene);
+		facts.overlaps = overlaps.contains(id);
+		facts.noLength = it->durationMs <= 0;
+		const Rundown::RowAir row =
+			Rundown::rowAir(id == onAirId, m_engine->mode() == PlayoutEngine::Mode::Filler, m_engine->stalled());
+		const QStringList states = Rundown::stateWords(row, facts);
 		QColor color;
-		const bool problem[3] = {it->kind == Item::File && !fileExists(it->path), overlaps.contains(id),
-					 it->durationMs <= 0};
-		const bool noScene = it->kind == Item::Live && !scenes.contains(it->scene);
-		if (id == onAirId && m_engine->mode() != PlayoutEngine::Mode::Filler) {
-			states << "On air";
+		if (row == Rundown::RowAir::Playing)
 			color = QColor(60, 170, 90);
-		} else if (it->durationMs > 0 && it->airEndMs() <= now) {
-			states << "Aired";
-		} else if (nextItem && nextItem->id == id) {
-			states << "Next";
-		}
-		if (m_status->fromWebsite(id, now))
-			states << "From website";
-		if (problem[0])
-			states << "File missing";
-		if (noScene)
-			states << "Scene missing";
-		if (problem[1])
-			states << "Overlaps";
-		if (problem[2])
-			states << "Set length";
-		if (problem[0] || problem[1] || problem[2] || noScene)
+		else if (row != Rundown::RowAir::No || facts.fileMissing || facts.sceneMissing || facts.overlaps || facts.noLength)
 			color = QColor(230, 140, 40);
-		else if (!color.isValid() && m_status->fromWebsite(id, now))
+		else if (facts.fromWebsite)
 			color = QColor(70, 140, 220);
 		auto *stateCell = m_table->item(r, ColState);
 		if (stateCell) {
@@ -582,32 +581,34 @@ static bool confirmCopy(QWidget *parent, const QString &title, const CopyPreview
 
 void PlayoutDock::copyDay()
 {
-	CopyDialog dlg(m_rd, m_day, false, this);
+	const QDate day = m_day; // the list may move on at midnight while the box is open
+	CopyDialog dlg(m_rd, day, false, this);
 	if (dlg.exec() != QDialog::Accepted)
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
 		return;
 	CopyPreview pv;
-	m_rd->copyDay(m_day, t, dlg.mode(), &pv);
+	m_rd->copyDay(day, t, dlg.mode(), &pv);
 	if (!confirmCopy(this, "Copy day", pv, int(t.size()), "day(s)"))
 		return;
-	m_rd->copyDay(m_day, t, dlg.mode());
+	m_rd->copyDay(day, t, dlg.mode());
 }
 
 void PlayoutDock::copyRange()
 {
-	CopyDialog dlg(m_rd, m_day, true, this);
+	const QDate day = m_day;
+	CopyDialog dlg(m_rd, day, true, this);
 	if (dlg.exec() != QDialog::Accepted)
 		return;
 	const QList<QDate> t = dlg.targets();
 	if (t.isEmpty())
 		return;
 	CopyPreview pv;
-	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode(), &pv);
+	m_rd->copyRange(day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode(), &pv);
 	if (!confirmCopy(this, "Copy time range", pv, int(t.size()), "day(s)"))
 		return;
-	m_rd->copyRange(m_day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
+	m_rd->copyRange(day, dlg.from(), dlg.to(), t, dlg.targetStart(), dlg.mode());
 }
 
 void PlayoutDock::copyWeek()
@@ -644,13 +645,14 @@ void PlayoutDock::copyMonth()
 
 void PlayoutDock::clearDay()
 {
-	const int n = m_rd->itemsOnDay(m_day).size();
+	const QDate day = m_day;
+	const int n = m_rd->itemsOnDay(day).size();
 	if (n == 0)
 		return;
 	if (QMessageBox::question(this, "Clear day",
-				  QString("Remove all %1 item(s) on %2?").arg(n).arg(m_day.toString("dddd d MMMM"))) ==
+				  QString("Remove all %1 item(s) on %2?").arg(n).arg(day.toString("dddd d MMMM"))) ==
 	    QMessageBox::Yes)
-		m_rd->clearDay(m_day);
+		m_rd->clearDay(day);
 }
 
 void PlayoutDock::openSettings()

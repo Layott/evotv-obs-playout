@@ -1,6 +1,7 @@
 #include "library-service.hpp"
 #include "media-probe.hpp"
 #include "playout-http.hpp"
+#include "rundown.hpp"
 #include "settings.hpp"
 
 #include <QDateTime>
@@ -42,6 +43,8 @@ LibraryService::LibraryService(Settings *settings, PublishStatus *status, std::f
 	m_scenesDebounce.setSingleShot(true);
 	m_scenesDebounce.setInterval(2000);
 	connect(&m_scenesDebounce, &QTimer::timeout, this, [this]() { sendAll(false); });
+	m_missing.setSingleShot(true);
+	connect(&m_missing, &QTimer::timeout, this, &LibraryService::scan);
 	m_every.setInterval(kEveryMs);
 	connect(&m_every, &QTimer::timeout, this, &LibraryService::scan);
 	connect(&m_watch, &QFileSystemWatcher::directoryChanged, this, [this]() { m_debounce.start(); });
@@ -57,6 +60,7 @@ void LibraryService::shutdown()
 	m_stop->store(true);
 	m_every.stop();
 	m_debounce.stop();
+	m_missing.stop();
 	m_scenesDebounce.stop();
 	for (Send &s : m_sends)
 		if (s.retry)
@@ -87,6 +91,8 @@ void LibraryService::settingsChanged()
 {
 	m_dirty = true;
 	m_debounce.stop();
+	m_missing.stop();
+	m_missingTries = 0;
 	scan();
 }
 
@@ -116,21 +122,23 @@ void LibraryService::scan()
 		const Sync::LibraryIndex idx = Sync::scanFolders(
 			folders, cache, [](const QString &p) { return MediaProbe::probeBlocking(p); }, Sync::kMaxLibraryFiles,
 			[stop]() { return stop->load(); });
+		// Looked at here, off the UI thread: asking about a share that is gone can take many seconds.
+		const bool missing = Sync::anyFolderMissing(folders);
 		if (!self || stop->load())
 			return;
 		QMetaObject::invokeMethod(
 			self.data(),
-			[self, idx, dirs, cache]() {
+			[self, idx, dirs, cache, missing]() {
 				if (!self)
 					return;
 				self->m_cache = cache;
-				self->scanned(idx, dirs);
+				self->scanned(idx, dirs, missing);
 			},
 			Qt::QueuedConnection);
 	});
 }
 
-void LibraryService::scanned(const Sync::LibraryIndex &idx, const QStringList &dirs)
+void LibraryService::scanned(const Sync::LibraryIndex &idx, const QStringList &dirs, bool folderMissing)
 {
 	m_scanning = false;
 	if (!idx.ready || m_stop->load())
@@ -149,6 +157,13 @@ void LibraryService::scanned(const Sync::LibraryIndex &idx, const QStringList &d
 	if (m_scanAgain) {
 		m_scanAgain = false;
 		m_debounce.start();
+	}
+	// The folder watcher cannot watch a folder that is not there, so look again soon, less often as time goes on.
+	if (!folderMissing) {
+		m_missing.stop();
+		m_missingTries = 0;
+	} else if (!m_missing.isActive()) {
+		m_missing.start(int(Rundown::retryGapMs(m_missingTries++, kMissingRetryMs, kMissingRetryCapMs)));
 	}
 }
 

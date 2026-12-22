@@ -6,6 +6,7 @@
 //        publish contract publish-legacy publish-live publish-multi xmltv   (schedule publishing, G35 to G39)
 //        sync sync-live sync-real sync-ui sync-privacy   (media library and two way sync, G43 to G48)
 //        https update-unit update-helper update-e2e   (https inside OBS G53 and G62, the Install update button G55 to G61)
+//        restart   (the dock, files that are late or unreadable at start, lengths read again: inbox 17 to 20)
 // No dependencies. Each check prints its EXPECT text on success and exits 1 on failure.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -777,8 +778,19 @@ const checks = {
 		if (!r.observations || Object.keys(r.observations).length < 10) return fail("too few observations in " + f);
 		if (bad.length) return fail("update e2e: " + bad.join("; "));
 		const dllNow = sha256File(DLL);
-		if (r.oldDllSha !== dllNow) return fail("the e2e ran on another build of the plugin (run it again on this DLL)");
+		if ((r.from ? r.newDllSha : r.oldDllSha) !== dllNow) return fail("the e2e ran on another build of the plugin (run it again on this DLL)");
 		console.log(`OK update-e2e ${Object.keys(r.observations).length} observations (${r.at}): ${Object.keys(r.observations).join(", ")}`);
+	},
+	// The restart bugs of 22 December 2026 (inbox 17 to 20), walked in OBS by tools/restart-test.mjs.
+	restart() {
+		const f = join(TEST, "restart-e2e.json");
+		if (!existsSync(f)) return fail("no " + f + " (run node tools/restart-test.mjs)");
+		const r = JSON.parse(readFileSync(f, "utf8"));
+		const want = ["dock", "late", "shared", "broken", "length", "filler", "waiting"];
+		const bad = want.filter((n) => !r.results?.some((x) => x.name === n && x.ok === true));
+		if (bad.length) return fail("restart e2e: " + bad.join(", "));
+		if (sha256File(DLL) !== r.dllSha) return fail("the run was on another build of the plugin (run it again on this DLL)");
+		console.log(`OK restart ${want.length} proofs (${r.at}): ${want.join(", ")}`);
 	},
 	"ui-rules"() {
 		const files = listFiles().filter((f) => /^src\/.*\.(cpp|hpp)$/.test(f));

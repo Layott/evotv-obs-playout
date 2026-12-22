@@ -316,3 +316,53 @@ Scope: the plugin checks GitHub's latest release at OBS start and every 24 h; th
   EVIDENCE: pending
 
 ABANDON: G67 the Windows permission prompt (UAC) of an all users install needs a person to press Yes; not driven by a test. The code path is the same Setup with /ALLUSERS (Inno elevates itself, the helper waits for it); owner to confirm on the office PC with the first update after v0.4.0
+
+- [x] G68: The dock opened once is there again after OBS restarts (inbox 20)
+  CHECK: node tools/check.mjs restart
+  EXPECT: OK restart
+  EVIDENCE: restart-test.mjs: dock PASS on 0.4.1, FAIL on the 0.4.0 dll; a clean Setup install kept it too (docs/screenshots/restart-91-dock-after-restart.png)
+
+- [x] G69: A file missing or unreadable when OBS starts, the filler and a late shared folder recover without a restart or re-adding (inbox 17, 18)
+  CHECK: node tools/check.mjs restart
+  EXPECT: OK restart
+  EVIDENCE: late, shared, broken, filler PASS on 0.4.1, all FAIL on 0.4.0
+
+- [x] G70: A length not read at add time is read later and the item airs; the day list follows midnight and shows the programme carried over (inbox 18, 19)
+  CHECK: node tools/check.mjs unit restart
+  EXPECT: OK unit
+  EVIDENCE: unit 622 (fillLength, dayView, followDay each broken on purpose and failed); restart 'length' PASS, FAIL on 0.4.0. Midnight by unit test only
+
+- [x] G71: Every earlier automated check passes on the final dll
+  CHECK: node tools/check.mjs built unit publish sync contract dashes ui-rules websocket-off
+  EXPECT: OK
+  EVIDENCE: also takes black live nowairing secret resume publish-legacy sync-live sync-privacy https; publish-multi NOT run (needs a destination removed by hand, publisher code unchanged)
+
+- [x] G72: Package Revision 6 built; clean install, load and uninstall on a fresh portable OBS copy
+  CHECK: node tools/check.mjs package guide installer
+  EXPECT: OK package
+  EVIDENCE: 39766604 bytes, SHA-256 FD12B2A2...26B5; fresh copy: Setup exit 0, loaded version 0.4.1, uninstall removed dll and entry
+
+- [x] G73: Update from the released 0.4.0 to 0.4.1 through the Install update button (fake local feed)
+  CHECK: node tools/check.mjs update-e2e
+  EXPECT: OK update-e2e
+  EVIDENCE: 25 of 25, old side installed by the Revision 5 Setup
+
+- [x] G74: A late file that is still being written leaves the filler on air and plays once whole (review of PR 12)
+  CHECK: node tools/check.mjs restart
+  EXPECT: OK restart
+  EVIDENCE: restart-test.mjs 'waiting' PASS on the final dll, FAIL on the Revision 6 dll (player on air, state ENDED, black)
+
+- [x] G75: Package Revision 7 built from the final dll, installed, and updated to from the released 0.4.0
+  CHECK: node tools/check.mjs package installer update-e2e
+  EXPECT: OK update-e2e
+  EVIDENCE: 39770792 bytes, SHA-256 D1796948...9FBA; dll 152A5B27 in the zip and in build_x64; update-e2e 25 of 25
+
+- [x] G76: The item on air is never shown with a problem word; a fallback to the filler is said plainly (inbox 19)
+  CHECK: node tools/check.mjs unit
+  EXPECT: OK unit
+  EVIDENCE: unit 640; five breaks of the rule each failed one check
+
+- [x] G77: Package Revision 8 built from the final dll, installed, and updated to from the released 0.4.0
+  CHECK: node tools/check.mjs package installer update-e2e
+  EXPECT: OK update-e2e
+  EVIDENCE: 39771392 bytes, SHA-256 83A8834F...BA14; dll 02BEA248 in the zip and in build_x64; update-e2e 25 of 25
