@@ -156,6 +156,8 @@ public:
 	QList<Item> dayView(const QDate &day, qint64 now) const;
 	// A day list showing today follows the date over midnight; one the operator moved to another day stays there.
 	static QDate followDay(const QDate &shown, const QDate &oldToday, const QDate &newToday);
+	// The wait before trying something again after `tries` tries: first, then twice as long each time, up to cap.
+	static qint64 retryGapMs(int tries, qint64 first, qint64 cap);
 	// A file path worked out from the shared media list (a website item whose file was found, or lost). Like a
 	// measured length it is not an edit: updatedAt stays as it was.
 	bool resolveFile(const QString &id, const QString &path, qint64 fileLengthMs);

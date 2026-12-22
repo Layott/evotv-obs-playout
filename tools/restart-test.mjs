@@ -9,6 +9,7 @@
 //   broken   a file that cannot be read when first opened (still being copied) plays once it is whole
 //   length   an item whose length was never read gets it read and airs
 //   filler   a filler file that is not there when OBS starts plays in the next gap once it appears
+//   waiting  a late file that is still being written leaves the filler on air, and plays once it is whole
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
@@ -153,9 +154,33 @@ async function fileProofs() {
 	await quit();
 }
 
+async function waitingProof() {
+	prepare();
+	const late = join(media, "rt-wait.mp4"); // not there when its time comes
+	const T = Date.now();
+	writeFileSync(join(cfg, "rundown.json"), JSON.stringify({ format: "evotv-playout-rundown", version: 2, items: [{
+		id: crypto.randomUUID(), start: new Date(T - 2000).toISOString(), durationMs: 90000, kind: "file", path: late.replaceAll("\\", "/"),
+		scene: "", inPointMs: 0, outPointMs: 0, fileLengthMs: 300000, title: "Still copying", subtitle: "",
+	}] }, null, 2));
+	await launch();
+	const req = await connectWs();
+	const at = async (sec) => sleep(Math.max(0, T + sec * 1000 - Date.now()));
+	await at(8);
+	writeFileSync(late, Buffer.alloc(4096, 7)); // there, but not a video yet
+	await at(20);
+	const during = await onScreen(req);
+	copyFileSync(join(clips, "clip-g-timecode.mp4"), late);
+	await at(60);
+	const after = await onScreen(req);
+	check("waiting", during.layer === "EVO TV Filler" && during.playing && after.playing && after.file === "rt-wait.mp4",
+		`while copying: ${say(during)} | after: ${say(after)}`);
+	await quit();
+}
+
 try {
 	await dockProof();
 	await fileProofs();
+	await waitingProof();
 } finally {
 	await quit();
 	disableWebsocket();

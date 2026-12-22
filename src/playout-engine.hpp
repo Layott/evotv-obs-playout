@@ -67,6 +67,7 @@ private:
 	void ensurePlaying(qint64 now);
 	void checkFileLength(qint64 now);
 	void reloadIfDead(qint64 now);
+	void takeWhenReady(const Item &item, qint64 now);
 	bool playerDead(Layer l);
 	void reloadPlayer(Layer l, const QString &path);
 	void prerollTick(qint64 now);
@@ -89,7 +90,10 @@ private:
 	bool m_hadScene = false;
 	int m_kicks = 0;
 	qint64 m_lastKick = 0;
-	qint64 m_lastReload = 0;
+	qint64 m_lastReload = 0; // the take, or the last look at a player on air that has not opened
+	int m_reloads = 0;       // times it was opened again since the take: each one waits longer
+	qint64 m_lastLook = 0;   // the same pair for a file that was not there when its time came
+	int m_looks = 0;
 	bool m_stalled = false;
 	bool m_opened = false; // the player on air has shown a length or a position since its take
 	QString m_repSig; // title|subtitle|length last reported for the item on air

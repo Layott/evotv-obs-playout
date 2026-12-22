@@ -786,7 +786,7 @@ const checks = {
 		const f = join(TEST, "restart-e2e.json");
 		if (!existsSync(f)) return fail("no " + f + " (run node tools/restart-test.mjs)");
 		const r = JSON.parse(readFileSync(f, "utf8"));
-		const want = ["dock", "late", "shared", "broken", "length", "filler"];
+		const want = ["dock", "late", "shared", "broken", "length", "filler", "waiting"];
 		const bad = want.filter((n) => !r.results?.some((x) => x.name === n && x.ok === true));
 		if (bad.length) return fail("restart e2e: " + bad.join(", "));
 		if (sha256File(DLL) !== r.dllSha) return fail("the run was on another build of the plugin (run it again on this DLL)");

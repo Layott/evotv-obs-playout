@@ -253,6 +253,11 @@ QList<Item> Rundown::dayView(const QDate &day, qint64 now) const
 	return out;
 }
 
+qint64 Rundown::retryGapMs(int tries, qint64 first, qint64 cap)
+{
+	return std::min(cap, first << std::clamp(tries, 0, 16));
+}
+
 QDate Rundown::followDay(const QDate &shown, const QDate &oldToday, const QDate &newToday)
 {
 	return shown == oldToday ? newToday : shown;

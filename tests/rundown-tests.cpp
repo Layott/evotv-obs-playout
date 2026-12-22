@@ -750,6 +750,12 @@ static void testRestartFixes()
 	CHECK(titles(r.dayView(next, r.toMs(d, QTime(23, 45)))) == QStringList({"morning"}));   // not today yet
 	CHECK(titles(r.dayView(d, r.toMs(d, QTime(23, 45)))).count("over midnight") == 1);      // never twice
 
+	CHECK(Rundown::retryGapMs(0, 5000, 30000) == 5000);
+	CHECK(Rundown::retryGapMs(1, 5000, 30000) == 10000);
+	CHECK(Rundown::retryGapMs(2, 5000, 30000) == 20000);
+	CHECK(Rundown::retryGapMs(3, 5000, 30000) == 30000);
+	CHECK(Rundown::retryGapMs(1000, 5000, 30000) == 30000); // never overflows
+
 	CHECK(Rundown::followDay(d, d, next) == next);                        // showing today: moves on
 	CHECK(Rundown::followDay(d.addDays(-3), d, next) == d.addDays(-3));   // looking elsewhere: stays
 }

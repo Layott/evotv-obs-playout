@@ -398,6 +398,8 @@ void PlayoutEngine::takeFiller(qint64 now, const QString &reason)
 	m_kicks = 0;
 	m_opened = false;
 	m_stalled = false;
+	m_lastReload = now;
+	m_reloads = 0;
 	const qint64 sc = (reason == "boundary" && sched >= 0) ? sched : now;
 	blog(LOG_INFO, "[evotv-playout] take filler reason=%s scheduled=%lld actual=%lld late=%lldms",
 	     rs.toUtf8().constData(), ll(sc), ll(now), ll(now - sc));
@@ -411,6 +413,8 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 		     item.id.toUtf8().constData(), QFileInfo(item.path).fileName().toUtf8().constData());
 		takeFiller(now, "missing");
 		m_itemId = item.id;
+		m_lastLook = now;
+		m_looks = 0;
 		return;
 	}
 	if (m_programIsElsewhere)
@@ -429,6 +433,8 @@ void PlayoutEngine::takeFile(const Item &item, qint64 now, const QString &reason
 	m_takeAt = now;
 	m_kicks = 0;
 	m_opened = false;
+	m_lastReload = now;
+	m_reloads = 0;
 	m_lenChecked = false;
 	const qint64 offset = std::max<qint64>(0, now - item.startMs);
 	const qint64 sched = (reason == "boundary") ? m_rd->lastBoundaryAtOrBefore(now) : now;
@@ -529,10 +535,8 @@ void PlayoutEngine::tick()
 		m_key = key;
 		takeFor(cur, now);
 		m_startup = false;
-	} else if (cur && cur->kind == Item::File && m_mode == Mode::Filler && m_itemId == cur->id && QFileInfo::exists(cur->path)) {
-		// The file was not there when its time came (a drive still mounting at start): it is now, so take it.
-		blog(LOG_INFO, "[evotv-playout] the file of item=%s is there now, taking it", cur->id.toUtf8().constData());
-		m_key.clear();
+	} else if (cur && cur->kind == Item::File && m_mode == Mode::Filler && m_itemId == cur->id) {
+		takeWhenReady(*cur, now);
 	} else if (cur && (m_mode == Mode::File || m_mode == Mode::Live) && m_itemId == cur->id &&
 		   m_repSig != cur->title + "|" + cur->subtitle + "|" + QString::number(cur->durationMs)) {
 		// The operator edited the title or length of what is on air: tell EVO TV.
@@ -614,8 +618,9 @@ void PlayoutEngine::ensurePlaying(qint64 now)
 	}
 }
 
-// Two seconds after a take the player on air has a length. If it has none it never opened its file: open it again,
-// every 5 seconds, for as long as it is due.
+// Two seconds after a take the player on air has a length. If it has none it has not opened its file: open it again
+// 5 seconds after the take, then 10, 20 and every 30 seconds after that, for as long as it is due. The waits grow
+// because a slow disk or share may still be opening it, and throwing that player away starts it from nothing.
 void PlayoutEngine::reloadIfDead(qint64 now)
 {
 	if ((m_mode != Mode::File && m_mode != Mode::Filler) || m_onLayer == LayerNone || now - m_takeAt < 2000)
@@ -629,7 +634,7 @@ void PlayoutEngine::reloadIfDead(qint64 now)
 		return;
 	}
 	// A file that opened and has finished can read as empty too: that is the "media ended" case, not a failed open.
-	if (m_opened || now - m_lastReload < 5000)
+	if (m_opened || now - m_lastReload < Rundown::retryGapMs(m_reloads, 5000, 30000))
 		return;
 	QString path = m_settings->fillerPath;
 	if (m_mode == Mode::File) {
@@ -638,9 +643,10 @@ void PlayoutEngine::reloadIfDead(qint64 now)
 			return;
 		path = it->path;
 	}
+	m_lastReload = now; // before touching the disk: on a share that is gone, exists() itself takes seconds
 	if (path.isEmpty() || !QFileInfo::exists(path))
 		return;
-	m_lastReload = now;
+	++m_reloads;
 	if (!m_stalled) {
 		m_stalled = true;
 		emit stateChanged();
@@ -654,6 +660,34 @@ void PlayoutEngine::reloadIfDead(qint64 now)
 		m_seek.itemId = m_itemId;
 		m_seek.polls = 0;
 	}
+}
+
+// The file was not there when its time came (a drive still mounting at start). When it appears it is opened on the
+// player that is not on screen, and the filler stays on air until it really opens: one that is still being copied is
+// there but cannot be read, and taking it at once put black on air in place of the filler.
+void PlayoutEngine::takeWhenReady(const Item &item, qint64 now)
+{
+	const auto next = m_rd->nextAfter(now);
+	if (next && next->startMs - now <= 8000)
+		return; // the idle player is needed for what comes next
+	const Layer idle = (m_lastPlayer == LayerA) ? LayerB : LayerA;
+	const QString nativePath = QDir::toNativeSeparators(item.path);
+	const bool ready = playerPath(idle) == nativePath && !playerDead(idle);
+	if (now - m_lastLook < (ready ? 1000 : Rundown::retryGapMs(m_looks, 5000, 30000)))
+		return;
+	m_lastLook = now; // before touching the disk: on a share that is gone, exists() itself takes seconds
+	if (!QFileInfo::exists(item.path))
+		return;
+	if (ready) {
+		blog(LOG_INFO, "[evotv-playout] the file of item=%s is there now, taking it", item.id.toUtf8().constData());
+		m_key.clear();
+		return;
+	}
+	++m_looks;
+	if (playerPath(idle) != nativePath)
+		setPlayerFile(idle, item.path);
+	else
+		reloadPlayer(idle, item.path);
 }
 
 // Once per take, compare what OBS reads from the file on air with the length stored when it was added.
@@ -699,7 +733,7 @@ void PlayoutEngine::checkSeek(qint64 now)
 	withLayer(m_seek.layer, [&](obs_scene_t *, obs_sceneitem_t *, obs_source_t *src) {
 		st = obs_source_media_get_state(src);
 	});
-	if (st == OBS_MEDIA_STATE_PLAYING) {
+	if (st == OBS_MEDIA_STATE_PLAYING && !playerDead(m_seek.layer)) { // a seek before the file is open is lost
 		m_seek.active = false;
 		seekTo(item->id, m_seek.layer, 0, 300);
 	} else if (++m_seek.polls > 60) {
